@@ -1,0 +1,71 @@
+"""Application factory."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+
+from jade_server import __version__
+from jade_server.clients.jellyfin import JellyfinClient
+from jade_server.clients.musicbrainz import MusicBrainzClient
+from jade_server.clients.slskd import SlskdClient
+from jade_server.config import Settings
+from jade_server.db import make_engine, make_sessionmaker, run_migrations
+from jade_server.routes import auth, catalog, plays, requests
+from jade_server.worker import Services, Worker
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    jellyfin: JellyfinClient | None = None,
+    musicbrainz: MusicBrainzClient | None = None,
+    slskd: SlskdClient | None = None,
+    start_worker: bool = True,
+) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(run_migrations, settings.database_path)
+        engine = make_engine(settings.database_path)
+        services = Services(
+            settings=settings,
+            sessions=make_sessionmaker(engine),
+            jellyfin=jellyfin or JellyfinClient(settings.jellyfin_url, settings.jellyfin_api_key),
+            musicbrainz=musicbrainz or MusicBrainzClient(settings.musicbrainz_url, settings.coverart_url),
+            slskd=slskd or SlskdClient(settings.slskd_url, settings.slskd_api_key),
+        )
+        worker = Worker(services)
+        app.state.services = services
+        app.state.worker = worker
+        if start_worker:
+            worker.start()
+        try:
+            yield
+        finally:
+            await worker.stop()
+            await engine.dispose()
+
+    app = FastAPI(title="Jade-Server", version=__version__, lifespan=lifespan)
+
+    @app.exception_handler(HTTPException)
+    async def _errors(_request, exc: HTTPException) -> JSONResponse:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
+        return JSONResponse(status_code=exc.status_code, content={"error": detail})
+
+    for module in (auth, catalog, requests, plays):
+        app.include_router(module.router, prefix="/api/v1")
+    return app
+
+
+def main() -> None:
+    import uvicorn
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    uvicorn.run(create_app(), host="0.0.0.0", port=8080, proxy_headers=True)

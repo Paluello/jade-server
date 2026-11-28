@@ -1,0 +1,111 @@
+"""The few Jellyfin endpoints Jade-Server needs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import httpx
+
+from jade_server import __version__
+
+
+class JellyfinError(Exception):
+    pass
+
+
+class InvalidCredentials(JellyfinError):
+    pass
+
+
+class JellyfinUnreachable(JellyfinError):
+    pass
+
+
+@dataclass(frozen=True)
+class JellyfinUser:
+    id: str
+    name: str
+    is_admin: bool
+
+
+@dataclass(frozen=True)
+class LibraryAlbum:
+    name: str
+    artist: str
+    release_group_id: str | None
+    release_id: str | None
+
+
+AUTH = f'MediaBrowser Client="Jade-Server", Device="Jade-Server", DeviceId="jade-server", Version="{__version__}"'
+
+
+class JellyfinClient:
+    def __init__(self, base_url: str, api_key: str = "", http: httpx.AsyncClient | None = None) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.http = http or httpx.AsyncClient(timeout=15)
+
+    def _headers(self, token: str | None = None) -> dict[str, str]:
+        value = AUTH + (f', Token="{token}"' if token else "")
+        return {"Authorization": value}
+
+    async def _request(self, method: str, path: str, *, token: str | None = None, **kwargs) -> httpx.Response:
+        try:
+            return await self.http.request(method, self.base_url + path, headers=self._headers(token), **kwargs)
+        except httpx.TransportError as error:
+            raise JellyfinUnreachable(str(error)) from error
+
+    async def ping(self) -> bool:
+        try:
+            response = await self._request("GET", "/System/Info/Public", timeout=3)
+        except JellyfinUnreachable:
+            return False
+        return response.status_code == 200
+
+    async def authenticate(self, username: str, password: str) -> JellyfinUser:
+        response = await self._request("POST", "/Users/AuthenticateByName", json={"Username": username, "Pw": password})
+        if response.status_code in (400, 401, 403):
+            raise InvalidCredentials()
+        if response.status_code >= 500:
+            raise JellyfinUnreachable(f"HTTP {response.status_code}")
+        response.raise_for_status()
+        user = response.json()["User"]
+        return JellyfinUser(
+            id=user["Id"], name=user["Name"], is_admin=bool(user.get("Policy", {}).get("IsAdministrator", False))
+        )
+
+    async def refresh_library(self) -> None:
+        response = await self._request("POST", "/Library/Refresh", token=self.api_key)
+        if response.status_code >= 400:
+            raise JellyfinError(f"Library refresh failed: HTTP {response.status_code}")
+
+    async def search_albums(self, term: str, limit: int = 50) -> list[LibraryAlbum]:
+        """Albums in the library matching a search term, with their MusicBrainz ids when tagged."""
+        if not self.api_key:
+            return []
+        response = await self._request(
+            "GET",
+            "/Items",
+            token=self.api_key,
+            params={
+                "IncludeItemTypes": "MusicAlbum",
+                "Recursive": "true",
+                "Fields": "ProviderIds",
+                "SearchTerm": term,
+                "Limit": str(limit),
+            },
+        )
+        if response.status_code >= 400:
+            return []
+        albums = []
+        for item in response.json().get("Items", []):
+            ids = item.get("ProviderIds") or {}
+            albums.append(
+                LibraryAlbum(
+                    name=item.get("Name", ""),
+                    artist=item.get("AlbumArtist") or ", ".join(item.get("Artists") or []),
+                    release_group_id=ids.get("MusicBrainzReleaseGroup"),
+                    release_id=ids.get("MusicBrainzAlbum"),
+                )
+            )
+        return albums

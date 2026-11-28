@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import shutil
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from asgi_lifespan import LifespanManager
+
+from jade_server.app import create_app
+from jade_server.clients.jellyfin import InvalidCredentials, JellyfinError, JellyfinUser, LibraryAlbum
+from jade_server.clients.musicbrainz import NotFound
+from jade_server.config import Settings
+from jade_server.models import utcnow
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+RG_ID = "rg-1"
+RELEASE_ID = "rel-1"
+TRACKS = [
+    {"disc": 1, "position": 1, "title": "Svefn-g-englar", "lengthMs": 2000, "recordingId": "rec-1", "artist": ""},
+    {"disc": 1, "position": 2, "title": "Starálfur?", "lengthMs": 2000, "recordingId": "rec-2", "artist": ""},
+]
+
+
+class FakeJellyfin:
+    def __init__(self) -> None:
+        self.accounts = {
+            ("mattia", "segreto"): JellyfinUser("u-mattia", "Mattia", True),
+            ("anna", "pw"): JellyfinUser("u-anna", "Anna", False),
+            ("luca", "pw"): JellyfinUser("u-luca", "Luca", False),
+        }
+        self.refresh_calls = 0
+        self.refresh_failures = 0
+        self.library: list[LibraryAlbum] = []
+        self.up = True
+
+    async def ping(self) -> bool:
+        return self.up
+
+    async def authenticate(self, username: str, password: str) -> JellyfinUser:
+        try:
+            return self.accounts[(username, password)]
+        except KeyError:
+            raise InvalidCredentials() from None
+
+    async def refresh_library(self) -> None:
+        self.refresh_calls += 1
+        if self.refresh_failures:
+            self.refresh_failures -= 1
+            raise JellyfinError("down")
+
+    async def search_albums(self, term: str, limit: int = 50) -> list[LibraryAlbum]:
+        return self.library
+
+
+class FakeMusicBrainz:
+    def __init__(self) -> None:
+        self.release_data = {
+            "id": RELEASE_ID,
+            "title": "Ágætis byrjun: Test",
+            "artist": "Sigur Rós",
+            "artistId": "art-1",
+            "year": 1999,
+            "releaseGroupId": RG_ID,
+            "tracks": [dict(t) for t in TRACKS],
+        }
+        self.cover_bytes: bytes | None = b"\xff\xd8\xff\xe0fakejpeg"
+
+    async def search_albums(self, query: str, limit: int = 25) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": RG_ID,
+                "title": "Ágætis byrjun: Test",
+                "artist": "Sigur Rós",
+                "artistId": "art-1",
+                "year": 1999,
+                "type": "Album",
+                "secondaryTypes": [],
+                "coverUrl": "x",
+            },
+            {
+                "id": "rg-2",
+                "title": "Takk...",
+                "artist": "Sigur Rós",
+                "artistId": "art-1",
+                "year": 2005,
+                "type": "Album",
+                "secondaryTypes": [],
+                "coverUrl": "y",
+            },
+        ]
+
+    async def search_artists(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        return [{"id": "art-1", "name": "Sigur Rós", "disambiguation": None, "country": "IS"}]
+
+    async def artist(self, artist_id: str) -> dict[str, Any]:
+        return {"id": artist_id, "name": "Sigur Rós", "albums": await self.search_albums("")}
+
+    async def album(self, release_group_id: str) -> dict[str, Any]:
+        if release_group_id not in (RG_ID, "rg-2"):
+            raise NotFound(release_group_id)
+        return {
+            "id": release_group_id,
+            "title": "Ágætis byrjun: Test",
+            "artist": "Sigur Rós",
+            "year": 1999,
+            "editions": [
+                {"id": RELEASE_ID, "status": "Official", "trackCount": 2, "date": "1999-06-12", "tracks": TRACKS}
+            ],
+            "defaultEditionId": RELEASE_ID,
+        }
+
+    async def release(self, release_id: str) -> dict[str, Any]:
+        if release_id != RELEASE_ID:
+            raise NotFound(release_id)
+        return {**self.release_data, "tracks": [dict(t) for t in self.release_data["tracks"]]}
+
+    async def cover(self, release_id: str, release_group_id: str | None = None) -> bytes | None:
+        return self.cover_bytes
+
+
+class FakeSlskd:
+    def __init__(self) -> None:
+        self.searches: dict[str, dict[str, Any]] = {}
+        self.next_responses: list[dict[str, Any]] = []
+        self.enqueued: list[tuple[str, list[str]]] = []
+        self.transfers: dict[str, list[dict[str, Any]]] = {}
+        self.cancelled: list[str] = []
+        self.counter = 0
+
+    async def ping(self) -> bool:
+        return True
+
+    async def start_search(self, text: str) -> str:
+        self.counter += 1
+        search_id = f"s{self.counter}"
+        self.searches[search_id] = {"text": text, "complete": True, "responses": self.next_responses}
+        return search_id
+
+    async def search_state(self, search_id: str) -> dict[str, Any]:
+        return {"isComplete": self.searches[search_id]["complete"]}
+
+    async def search_responses(self, search_id: str) -> list[dict[str, Any]]:
+        return self.searches[search_id]["responses"]
+
+    async def delete_search(self, search_id: str) -> None:
+        pass
+
+    async def enqueue(self, username: str, files: list[dict[str, Any]]) -> None:
+        self.enqueued.append((username, [f["filename"] for f in files]))
+        self.transfers[username] = [
+            {"id": f"t-{username}-{i}", "filename": f["filename"], "state": "Queued, Remotely", "percentComplete": 0}
+            for i, f in enumerate(files)
+        ]
+
+    async def downloads(self, username: str) -> list[dict[str, Any]]:
+        return self.transfers.get(username, [])
+
+    async def cancel(self, username: str, transfer_id: str) -> None:
+        self.cancelled.append(transfer_id)
+
+    # test helpers
+    def finish(self, username: str, state: str = "Completed, Succeeded") -> None:
+        for t in self.transfers[username]:
+            t["state"] = state
+            t["percentComplete"] = 100 if "Succeeded" in state else t["percentComplete"]
+
+
+def folder_response(
+    username: str,
+    folder: str,
+    ext: str = "flac",
+    count: int = 2,
+    length: int = 2,
+    free: bool = True,
+    bitrate: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "username": username,
+        "hasFreeUploadSlot": free,
+        "uploadSpeed": 2_000_000,
+        "queueLength": 0,
+        "files": [
+            {"filename": f"{folder}\\0{i + 1} - Song {i + 1}.{ext}", "size": 1000, "length": length, "bitRate": bitrate}
+            for i in range(count)
+        ],
+    }
+
+
+def place_download(downloads: Path, folder: str, ext: str = "flac", count: int = 2) -> None:
+    """Puts real audio files where slskd would have saved this folder's files."""
+    target = downloads / folder.split("\\")[-1]
+    target.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        shutil.copyfile(FIXTURES / f"track.{ext}", target / f"0{i + 1} - Song {i + 1}.{ext}")
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = utcnow()
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kwargs: float) -> None:
+        self.now += timedelta(**kwargs)
+
+
+@pytest.fixture
+def dirs(tmp_path: Path) -> dict[str, Path]:
+    d = {"music": tmp_path / "music", "data": tmp_path / "data", "downloads": tmp_path / "downloads"}
+    for p in d.values():
+        p.mkdir()
+    return d
+
+
+@pytest.fixture
+def settings(dirs: dict[str, Path]) -> Settings:
+    return Settings(
+        music_dir=dirs["music"],
+        data_dir=dirs["data"],
+        slskd_downloads_dir=dirs["downloads"],
+        secret_key="test-secret-that-is-long-enough-for-hs256",
+        jellyfin_api_key="key",
+        _env_file=None,
+    )
+
+
+class Ctx:
+    def __init__(self, app, client, jellyfin, musicbrainz, slskd, clock, dirs) -> None:
+        self.app, self.client = app, client
+        self.jellyfin, self.musicbrainz, self.slskd = jellyfin, musicbrainz, slskd
+        self.clock, self.dirs = clock, dirs
+
+    @property
+    def worker(self):
+        return self.app.state.worker
+
+    async def login(self, username: str = "mattia", password: str = "segreto") -> dict[str, str]:
+        response = await self.client.post("/api/v1/auth/login", json={"username": username, "password": password})
+        assert response.status_code == 200, response.text
+        return {"Authorization": f"Bearer {response.json()['token']}"}
+
+    async def tick(self, times: int = 1) -> None:
+        for _ in range(times):
+            await self.worker.tick()
+
+    async def get(self, request_id: int, headers: dict[str, str]) -> dict[str, Any]:
+        response = await self.client.get(f"/api/v1/requests/{request_id}", headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+
+@pytest.fixture
+async def ctx(settings: Settings, dirs: dict[str, Path]):
+    jellyfin, musicbrainz, slskd, clock = FakeJellyfin(), FakeMusicBrainz(), FakeSlskd(), Clock()
+    app = create_app(settings, jellyfin=jellyfin, musicbrainz=musicbrainz, slskd=slskd, start_worker=False)
+    async with LifespanManager(app):
+        app.state.services.clock = clock
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield Ctx(app, client, jellyfin, musicbrainz, slskd, clock, dirs)

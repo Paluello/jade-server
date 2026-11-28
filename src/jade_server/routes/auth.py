@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+from fastapi import APIRouter
+from pydantic import BaseModel
+
+from jade_server import __version__
+from jade_server.clients.jellyfin import InvalidCredentials, JellyfinUnreachable
+from jade_server.deps import ServicesDep, SessionDep, UserDep, api_error
+from jade_server.models import User, utcnow
+from jade_server.security import issue_token
+
+router = APIRouter()
+
+
+class LoginBody(BaseModel):
+    username: str
+    password: str = ""
+
+
+def user_json(user: User) -> dict:
+    return {"id": user.id, "name": user.name, "isAdmin": user.is_admin}
+
+
+@router.get("/health")
+async def health(services: ServicesDep) -> dict:
+    jellyfin_ok = await services.jellyfin.ping()
+    slskd_ok = await services.slskd.ping()
+    return {
+        "name": "Jade-Server",
+        "version": __version__,
+        "jellyfin": "ok" if jellyfin_ok else "unreachable",
+        "slskd": "ok" if slskd_ok else "unreachable",
+    }
+
+
+@router.post("/auth/login")
+async def login(body: LoginBody, services: ServicesDep, session: SessionDep) -> dict:
+    try:
+        account = await services.jellyfin.authenticate(body.username, body.password)
+    except InvalidCredentials as error:
+        raise api_error(401, "invalid_credentials", "Wrong Jellyfin username or password") from error
+    except JellyfinUnreachable as error:
+        raise api_error(503, "jellyfin_unreachable", "Jade-Server cannot reach Jellyfin") from error
+    user = await session.get(User, account.id)
+    if user is None:
+        user = User(id=account.id, name=account.name, is_admin=account.is_admin)
+        session.add(user)
+    user.name, user.is_admin, user.last_seen = account.name, account.is_admin, utcnow()
+    await session.commit()
+    token = issue_token(user.id, services.settings.signing_key, services.settings.token_days)
+    return {"token": token, "user": user_json(user)}
+
+
+@router.get("/auth/me")
+async def me(user: UserDep) -> dict:
+    return user_json(user)

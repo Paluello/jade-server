@@ -1,0 +1,132 @@
+"""Database tables."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def utcnow() -> datetime:
+    """Naive UTC: SQLite does not keep time zones, so everything is stored and compared as UTC."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+class Base(DeclarativeBase):
+    type_annotation_map = {dict[str, Any]: JSON, list[Any]: JSON, datetime: DateTime()}
+
+
+class RequestState:
+    QUEUED = "queued"
+    SEARCHING = "searching"
+    NEEDS_PICK = "needs_pick"
+    DOWNLOADING = "downloading"
+    VERIFYING = "verifying"
+    IMPORTING = "importing"
+    REFRESHING = "refreshing"
+    AWAITING_APPROVAL = "awaiting_approval"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+    # States the worker moves forward on its own.
+    WORKING = (QUEUED, SEARCHING, DOWNLOADING, VERIFYING, IMPORTING, REFRESHING)
+    # States that hold a slot (a search or a download on slskd).
+    BUSY = (SEARCHING, DOWNLOADING, VERIFYING, IMPORTING, REFRESHING)
+    # A new request for the same album is not needed while one of these exists.
+    ALIVE = (*WORKING, NEEDS_PICK, AWAITING_APPROVAL, APPROVED)
+
+
+class CandidateStatus:
+    NEW = "new"
+    TRIED = "tried"
+    FAILED = "failed"
+    REJECTED = "rejected"
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String)
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_seen: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Request(Base):
+    __tablename__ = "requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+
+    release_group_id: Mapped[str] = mapped_column(String, index=True)
+    release_id: Mapped[str] = mapped_column(String)
+    artist: Mapped[str] = mapped_column(String)
+    artist_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    title: Mapped[str] = mapped_column(String)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    track_count: Mapped[int] = mapped_column(Integer)
+    # [{"disc", "position", "title", "lengthMs", "recordingId", "artist"}], ordered by disc then position.
+    tracks: Mapped[list[Any]] = mapped_column(JSON, default=list)
+
+    state: Mapped[str] = mapped_column(String, index=True, default=RequestState.QUEUED)
+    step_detail: Mapped[str | None] = mapped_column(String, nullable=True)
+    progress: Mapped[float | None] = mapped_column(Float, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    refresh_attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+    slskd_search_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    search_started_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    chosen_candidate_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    download_enqueued: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_progress_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    local_files: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
+    checks: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    library_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    trash_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+    user: Mapped[User] = relationship(lazy="joined")
+    candidates: Mapped[list[Candidate]] = relationship(
+        back_populates="request", cascade="all, delete-orphan", lazy="selectin", order_by="Candidate.score.desc()"
+    )
+
+
+class Candidate(Base):
+    __tablename__ = "candidates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="CASCADE"), index=True)
+    username: Mapped[str] = mapped_column(String)
+    folder: Mapped[str] = mapped_column(String)
+    # [{"filename", "size", "length", "bitRate", "extension"}], in play order.
+    files: Mapped[list[Any]] = mapped_column(JSON)
+    format: Mapped[str] = mapped_column(String)
+    score: Mapped[float] = mapped_column(Float)
+    score_detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    auto_ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String, default=CandidateStatus.NEW)
+
+    request: Mapped[Request] = relationship(back_populates="candidates")
+
+
+class Play(Base):
+    __tablename__ = "plays"
+    __table_args__ = (UniqueConstraint("user_id", "track_id", "started_at", name="uq_play"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    track_id: Mapped[str] = mapped_column(String, index=True)
+    started_at: Mapped[datetime] = mapped_column()
+    seconds_played: Mapped[float] = mapped_column(Float)
+    skipped: Mapped[bool] = mapped_column(Boolean, default=False)
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
