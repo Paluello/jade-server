@@ -149,3 +149,15 @@ async def test_slskd_search_and_downloads():
     assert await client.downloads("bob") == [{"id": "1", "filename": "f"}]
     respx.get("http://slskd:5030/api/v0/transfers/downloads/nobody").respond(404)
     assert await client.downloads("nobody") == []
+
+
+@respx.mock
+async def test_jellyfin_user_from_token():
+    client = JellyfinClient("http://jf:8096")
+    route = respx.get("http://jf:8096/Users/Me").respond(json={"Id": "u1", "Name": "Anna", "Policy": {}})
+    user = await client.user_from_token("tok123456")
+    assert (user.id, user.name, user.is_admin) == ("u1", "Anna", False)
+    assert 'Token="tok123456"' in route.calls[0].request.headers["Authorization"]
+    route.respond(401)
+    with pytest.raises(InvalidCredentials):
+        await client.user_from_token("tok123456")

@@ -127,3 +127,11 @@ async def test_events_stream_delivers_updates_to_owner(ctx):
     event, data = anna.queue.get_nowait()
     assert event == "request.updated" and data["id"] == created.json()["request"]["id"]
     assert luca.queue.empty()
+
+
+async def test_login_with_the_apps_jellyfin_session(ctx):
+    response = await ctx.client.post("/api/v1/auth/jellyfin", json={"token": "jf-token-mattia"})
+    assert response.status_code == 200
+    assert response.json()["user"]["name"] == "Mattia"
+    bad = await ctx.client.post("/api/v1/auth/jellyfin", json={"token": "not-a-real-token"})
+    assert bad.status_code == 401

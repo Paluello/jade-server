@@ -74,6 +74,19 @@ class JellyfinClient:
             id=user["Id"], name=user["Name"], is_admin=bool(user.get("Policy", {}).get("IsAdministrator", False))
         )
 
+    async def user_from_token(self, token: str) -> JellyfinUser:
+        """The user behind a Jellyfin access token (the app's own session), checked on Jellyfin itself."""
+        response = await self._request("GET", "/Users/Me", token=token)
+        if response.status_code in (400, 401, 403):
+            raise InvalidCredentials()
+        if response.status_code >= 500:
+            raise JellyfinUnreachable(f"HTTP {response.status_code}")
+        response.raise_for_status()
+        user = response.json()
+        return JellyfinUser(
+            id=user["Id"], name=user["Name"], is_admin=bool(user.get("Policy", {}).get("IsAdministrator", False))
+        )
+
     async def refresh_library(self) -> None:
         response = await self._request("POST", "/Library/Refresh", token=self.api_key)
         if response.status_code >= 400:

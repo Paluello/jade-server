@@ -46,6 +46,13 @@ class FakeJellyfin:
         except KeyError:
             raise InvalidCredentials() from None
 
+    async def user_from_token(self, token: str) -> JellyfinUser:
+        tokens = {"jf-token-mattia": self.accounts[("mattia", "segreto")]}
+        try:
+            return tokens[token]
+        except KeyError:
+            raise InvalidCredentials() from None
+
     async def refresh_library(self) -> None:
         self.refresh_calls += 1
         if self.refresh_failures:
