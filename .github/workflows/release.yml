@@ -1,14 +1,18 @@
 name: Release
 
-# Pubblica una release su GitHub con le note di docs/release-notes/<versione>.md.
-# Actions → Release → Run workflow, con la versione (es. v1.1.0).
+# Pubblica una release su GitHub con le note di docs/release-notes/v<versione>.md,
+# dove la versione è quella di pyproject.toml. Parte da sola quando su main
+# cambiano la versione o le note (se quella release non esiste già),
+# oppure a mano da Actions → Release → Run workflow.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - pyproject.toml
+      - docs/release-notes/**
+      - .github/workflows/release.yml
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Tag della release (es. v1.1.0)"
-        required: true
 
 permissions:
   contents: write
@@ -19,16 +23,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check version
+      - name: Version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          WANT="${{ inputs.version }}"
-          HAVE="v$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)"
-          if [ "$WANT" != "$HAVE" ]; then echo "pyproject.toml dice $HAVE, non $WANT"; exit 1; fi
-          test -f "docs/release-notes/$WANT.md"
+          TAG="v$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ ! -f "docs/release-notes/$TAG.md" ]; then
+            echo "Nessuna nota in docs/release-notes/$TAG.md: niente release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif gh release view "$TAG" >/dev/null 2>&1; then
+            echo "La release $TAG esiste già."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
 
-      - uses: softprops/action-gh-release@v2
+      - if: steps.version.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.version }}
+          tag_name: ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Jade-Server ${{ inputs.version }}
-          body_path: docs/release-notes/${{ inputs.version }}.md
+          name: Jade-Server ${{ steps.version.outputs.tag }}
+          body_path: docs/release-notes/${{ steps.version.outputs.tag }}.md
