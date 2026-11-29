@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from jade_server import import_folder
 from jade_server.clients.jellyfin import JellyfinClient, JellyfinError
+from jade_server.clients.listenbrainz import ListenBrainzClient
 from jade_server.clients.musicbrainz import MusicBrainzClient
 from jade_server.clients.slskd import SlskdClient, SlskdError
 from jade_server.config import Settings
@@ -60,6 +61,7 @@ class Services:
     musicbrainz: MusicBrainzClient
     slskd: SlskdClient
     events: EventBroker = field(default_factory=EventBroker)
+    listenbrainz: ListenBrainzClient | None = None
     clock: Callable[[], datetime] = utcnow
 
 

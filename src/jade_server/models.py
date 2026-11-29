@@ -200,3 +200,35 @@ class Meta(Base):
 
     key: Mapped[str] = mapped_column(String, primary_key=True)
     value: Mapped[str] = mapped_column(Text)
+
+
+class SimilarArtist(Base):
+    """Artists people listen to together (ListenBrainz), for artists in the library."""
+
+    __tablename__ = "similar_artists"
+
+    artist_mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    similar_mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, default="")
+    score: Mapped[float] = mapped_column(Float)
+
+
+class SimilarFetch(Base):
+    """When similar artists were last asked for an artist (also when there were none). Kept for 30 days."""
+
+    __tablename__ = "similar_fetches"
+
+    artist_mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    fetched_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class HiddenItem(Base):
+    """ "Non mi interessa": an artist, album or song a person doesn't want suggested again."""
+
+    __tablename__ = "hidden_items"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String, primary_key=True)
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    label: Mapped[str] = mapped_column(String, default="")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)

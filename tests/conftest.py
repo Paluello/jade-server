@@ -85,6 +85,16 @@ class FakeJellyfin:
         return self.user_data.get(user_id, [])
 
 
+class FakeListenBrainz:
+    def __init__(self) -> None:
+        self.similar: dict[str, list[dict[str, Any]]] = {}
+        self.calls: list[str] = []
+
+    async def similar_artists(self, artist_mbid: str, limit: int = 25) -> list[dict[str, Any]]:
+        self.calls.append(artist_mbid)
+        return self.similar.get(artist_mbid, [])
+
+
 class FakeMusicBrainz:
     def __init__(self) -> None:
         self.release_data = {
@@ -300,9 +310,19 @@ class Ctx:
 @pytest.fixture
 async def ctx(settings: Settings, dirs: dict[str, Path]):
     jellyfin, musicbrainz, slskd, clock = FakeJellyfin(), FakeMusicBrainz(), FakeSlskd(), Clock()
-    app = create_app(settings, jellyfin=jellyfin, musicbrainz=musicbrainz, slskd=slskd, start_worker=False)
+    listenbrainz = FakeListenBrainz()
+    app = create_app(
+        settings,
+        jellyfin=jellyfin,
+        musicbrainz=musicbrainz,
+        slskd=slskd,
+        listenbrainz=listenbrainz,
+        start_worker=False,
+    )
     async with LifespanManager(app):
         app.state.services.clock = clock
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield Ctx(app, client, jellyfin, musicbrainz, slskd, clock, dirs)
+            ctx = Ctx(app, client, jellyfin, musicbrainz, slskd, clock, dirs)
+            ctx.listenbrainz = listenbrainz
+            yield ctx

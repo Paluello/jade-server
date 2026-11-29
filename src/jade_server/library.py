@@ -15,13 +15,23 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert
 
 from jade_server.clients.jellyfin import JellyfinError
+from jade_server.clients.listenbrainz import SimilarUnavailable
 from jade_server.clients.musicbrainz import CatalogUnavailable, NotFound
-from jade_server.models import ArtistProfile, LibraryTrackRow, Meta, User, UserTrackStat
+from jade_server.models import (
+    ArtistProfile,
+    LibraryTrackRow,
+    Meta,
+    SimilarArtist,
+    SimilarFetch,
+    User,
+    UserTrackStat,
+)
 from jade_server.worker import Services
 
 log = logging.getLogger("jade_server.library")
 
 PROFILE_DAYS = 30
+SIMILAR_ARTISTS_PER_PERSON = 50
 LAST_INDEX = "library_indexed_at"
 
 
@@ -60,11 +70,13 @@ class LibraryIndexer:
         return self._lock.locked()
 
     async def run_once(self) -> dict[str, int]:
-        """Library, then plays, then artist profiles. Each part keeps what it managed if a later one fails."""
+        """Library, then plays, then artist profiles and similar artists. Each part keeps what it managed
+        if a later one fails."""
         async with self._lock:
             tracks = await self.sync_library()
             await self.sync_user_stats()
             profiles = await self.fetch_artist_profiles()
+            await self.fetch_similar_artists()
             async with self.s.sessions() as session:
                 await session.merge(Meta(key=LAST_INDEX, value=self.s.clock().isoformat()))
                 await session.commit()
@@ -175,6 +187,39 @@ class LibraryIndexer:
                 await session.commit()
             done += 1
             await self.sleep(self.s.settings.profile_pause_seconds)
+        return done
+
+    async def fetch_similar_artists(self) -> int:
+        """Similar artists (ListenBrainz) for the artists each person listens to most, every 30 days."""
+        client = self.s.listenbrainz
+        if client is None:
+            return 0
+        from jade_server.recommend import load_snapshot, top_artists
+
+        wanted: set[str] = set()
+        async with self.s.sessions() as session:
+            user_ids = list(await session.scalars(select(User.id)))
+            for user_id in user_ids:
+                snap = await load_snapshot(session, user_id, self.s.clock())
+                wanted.update(k for k in top_artists(snap, SIMILAR_ARTISTS_PER_PERSON) if not k.startswith("name:"))
+            stale = self.s.clock() - timedelta(days=PROFILE_DAYS)
+            fresh = set(await session.scalars(select(SimilarFetch.artist_mbid).where(SimilarFetch.fetched_at >= stale)))
+        done = 0
+        for mbid in sorted(wanted - fresh):
+            try:
+                similar = await client.similar_artists(mbid)
+            except SimilarUnavailable as error:
+                log.warning("ListenBrainz unavailable, similar artists resume next time: %s", error)
+                break
+            async with self.s.sessions() as session:
+                await session.execute(delete(SimilarArtist).where(SimilarArtist.artist_mbid == mbid))
+                for item in similar:
+                    session.add(
+                        SimilarArtist(artist_mbid=mbid, similar_mbid=item["id"], name=item["name"], score=item["score"])
+                    )
+                await session.merge(SimilarFetch(artist_mbid=mbid, fetched_at=self.s.clock()))
+                await session.commit()
+            done += 1
         return done
 
 

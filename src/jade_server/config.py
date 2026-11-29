@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     # Library index for suggestions: how often it runs, and the pause between two artists asked to MusicBrainz.
     library_interval_hours: float = 6.0
     profile_pause_seconds: float = 2.0
+    # Similar artists from ListenBrainz (only artist ids are sent). Off: suggestions use MusicBrainz alone.
+    listenbrainz_enabled: bool = True
+    listenbrainz_url: str = "https://api.listenbrainz.org"
 
     @property
     def preferred_formats(self) -> list[str]:
