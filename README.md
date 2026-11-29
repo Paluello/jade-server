@@ -36,6 +36,14 @@ Poi:
 
 Controllo veloce: `curl http://<server>:8484/api/v1/health` deve rispondere con `"jellyfin": "ok"` e `"slskd": "ok"`.
 
+### Se slskd ce l'hai già
+
+Usa `docker-compose.existing-slskd.yml`, che avvia solo Jade-Server. Nel `.env` metti anche `SLSKD_DOWNLOADS_DIR` (la cartella dove il tuo slskd scarica, quella montata come `/downloads`), `JADE_SLSKD_URL` (l'indirizzo della sua pagina web) e in `JADE_SLSKD_API_KEY` una chiave API di slskd (nel suo `slskd.yml`, sotto `web.authentication.api_keys`).
+
+```sh
+docker compose -f docker-compose.existing-slskd.yml up -d --build
+```
+
 ### Variabili
 
 | Variabile | Cosa è |
