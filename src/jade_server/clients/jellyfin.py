@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import httpx
 
@@ -34,6 +37,82 @@ class LibraryAlbum:
     artist: str
     release_group_id: str | None
     release_id: str | None
+
+
+@dataclass(frozen=True)
+class LibraryTrack:
+    """A song in Jellyfin, with the MusicBrainz ids read from its tags (when it has them)."""
+
+    id: str
+    name: str
+    album_id: str | None = None
+    album: str | None = None
+    album_artist: str | None = None
+    artists: list[str] = field(default_factory=list)
+    duration_seconds: float | None = None
+    genres: list[str] = field(default_factory=list)
+    recording_mbid: str | None = None
+    artist_mbids: list[str] = field(default_factory=list)
+    album_artist_mbids: list[str] = field(default_factory=list)
+    release_group_mbid: str | None = None
+
+
+@dataclass(frozen=True)
+class UserTrackData:
+    """What Jellyfin knows about one person and one song: plays from every app, and the heart."""
+
+    track_id: str
+    play_count: int
+    last_played_at: datetime | None
+    is_favorite: bool
+
+
+_MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _mbids(value: str | None) -> list[str]:
+    """Tags can hold several ids separated by "/" or ";": keep only well-formed ones, in order, once."""
+    found = _MBID.findall((value or "").lower())
+    return list(dict.fromkeys(found))
+
+
+def _mbid(value: str | None) -> str | None:
+    ids = _mbids(value)
+    return ids[0] if ids else None
+
+
+def _date(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    text = value.replace("Z", "+00:00")
+    # Jellyfin sends 7 fractional digits; Python reads at most 6.
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo:
+        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    return None if parsed.year < 1900 else parsed
+
+
+def track_from_item(item: dict) -> LibraryTrack:
+    ids = item.get("ProviderIds") or {}
+    ticks = item.get("RunTimeTicks")
+    return LibraryTrack(
+        id=item["Id"],
+        name=item.get("Name", ""),
+        album_id=item.get("AlbumId"),
+        album=item.get("Album"),
+        album_artist=item.get("AlbumArtist"),
+        artists=list(item.get("Artists") or []),
+        duration_seconds=ticks / 10_000_000 if ticks else None,
+        genres=list(item.get("Genres") or []),
+        recording_mbid=_mbid(ids.get("MusicBrainzTrack")),
+        artist_mbids=_mbids(ids.get("MusicBrainzArtist")),
+        album_artist_mbids=_mbids(ids.get("MusicBrainzAlbumArtist")),
+        release_group_mbid=_mbid(ids.get("MusicBrainzReleaseGroup")),
+    )
 
 
 def _loose(text: str) -> str:
@@ -154,3 +233,75 @@ class JellyfinClient:
                 )
             )
         return albums
+
+    # ----- library index (suggestions) -----
+
+    LIBRARY_PAGE = 500
+
+    async def library_tracks(self) -> AsyncIterator[list[LibraryTrack]]:
+        """Every song in the library, a page at a time, with MusicBrainz ids and genres."""
+        start = 0
+        while True:
+            response = await self._request(
+                "GET",
+                "/Items",
+                token=self.api_key,
+                timeout=60,
+                params={
+                    "IncludeItemTypes": "Audio",
+                    "Recursive": "true",
+                    "Fields": "ProviderIds,Genres",
+                    "EnableImages": "false",
+                    "EnableUserData": "false",
+                    "SortBy": "SortName",
+                    "StartIndex": str(start),
+                    "Limit": str(self.LIBRARY_PAGE),
+                },
+            )
+            if response.status_code >= 400:
+                raise JellyfinError(f"Library listing failed: HTTP {response.status_code}")
+            items = response.json().get("Items", [])
+            if items:
+                yield [track_from_item(i) for i in items if i.get("Id")]
+            if len(items) < self.LIBRARY_PAGE:
+                return
+            start += len(items)
+
+    async def user_track_data(self, user_id: str) -> list[UserTrackData]:
+        """Songs one person played or liked, as Jellyfin counts them (plays from every app)."""
+        found: dict[str, UserTrackData] = {}
+        for filter_name in ("IsPlayed", "IsFavorite"):
+            start = 0
+            while True:
+                response = await self._request(
+                    "GET",
+                    "/Items",
+                    token=self.api_key,
+                    timeout=60,
+                    params={
+                        "userId": user_id,
+                        "IncludeItemTypes": "Audio",
+                        "Recursive": "true",
+                        "Filters": filter_name,
+                        "EnableImages": "false",
+                        "EnableUserData": "true",
+                        "StartIndex": str(start),
+                        "Limit": str(self.LIBRARY_PAGE),
+                    },
+                )
+                if response.status_code >= 400:
+                    raise JellyfinError(f"Play data failed: HTTP {response.status_code}")
+                items = response.json().get("Items", [])
+                for item in items:
+                    data = item.get("UserData") or {}
+                    if item.get("Id"):
+                        found[item["Id"]] = UserTrackData(
+                            track_id=item["Id"],
+                            play_count=int(data.get("PlayCount") or 0),
+                            last_played_at=_date(data.get("LastPlayedDate")),
+                            is_favorite=bool(data.get("IsFavorite")),
+                        )
+                if len(items) < self.LIBRARY_PAGE:
+                    break
+                start += len(items)
+        return list(found.values())
