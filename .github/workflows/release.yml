@@ -1,14 +1,18 @@
 name: Release
 
-# Pubblica una release su GitHub con le note di docs/release-notes/<versione>.md.
-# Actions → Release → Run workflow, con la versione (es. v1.1.0).
+# Pubblica su GitHub una release per ogni file docs/release-notes/v<versione>.md
+# che non ne ha ancora una, dalla più vecchia alla più nuova. La release va sul
+# commit scritto nella prima riga del file (<!-- commit: SHA -->), altrimenti su
+# quello attuale. La più nuova diventa "Latest".
+# Parte da sola quando su main cambiano le note o il workflow, oppure a mano.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - docs/release-notes/**
+      - .github/workflows/release.yml
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Tag della release (es. v1.1.0)"
-        required: true
 
 permissions:
   contents: write
@@ -19,16 +23,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check version
+      - name: Publish missing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          WANT="${{ inputs.version }}"
-          HAVE="v$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)"
-          if [ "$WANT" != "$HAVE" ]; then echo "pyproject.toml dice $HAVE, non $WANT"; exit 1; fi
-          test -f "docs/release-notes/$WANT.md"
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.version }}
-          target_commitish: ${{ github.sha }}
-          name: Jade-Server ${{ inputs.version }}
-          body_path: docs/release-notes/${{ inputs.version }}.md
+          set -euo pipefail
+          LATEST=$(ls docs/release-notes/v*.md | sort -V | tail -1)
+          for FILE in $(ls docs/release-notes/v*.md | sort -V); do
+            TAG=$(basename "$FILE" .md)
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "$TAG esiste già"
+              continue
+            fi
+            TARGET=$(sed -n '1s/^<!-- commit: \([0-9a-f]\{40\}\) -->$/\1/p' "$FILE")
+            TARGET=${TARGET:-$GITHUB_SHA}
+            NOTES=$(mktemp)
+            sed '1{/^<!-- commit:/d}' "$FILE" > "$NOTES"
+            if [ "$FILE" = "$LATEST" ]; then LATEST_FLAG=--latest; else LATEST_FLAG=--latest=false; fi
+            echo "Pubblico $TAG su $TARGET"
+            gh release create "$TAG" --target "$TARGET" --title "Jade-Server $TAG" --notes-file "$NOTES" $LATEST_FLAG
+          done
