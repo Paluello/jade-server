@@ -69,28 +69,44 @@ class MusicBrainzClient:
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.coverart_url = coverart_url.rstrip("/")
-        self.http = http or httpx.AsyncClient(timeout=20, follow_redirects=True)
+        self.http = http or httpx.AsyncClient(timeout=8, follow_redirects=True)
         self.limiter = limiter or RateLimiter()
+        self.retry_delay = 1.0
+        self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    ATTEMPTS = 4
+    CACHE_SECONDS = 600
+    CACHE_SIZE = 300
 
     async def _get(self, path: str, params: dict[str, str]) -> dict[str, Any]:
+        """GET with the rate limit, a short cache, and retries: MusicBrainz often answers 503 when busy."""
         params = {**params, "fmt": "json"}
-        for attempt in range(2):
+        key = path + "?" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+        cached = self._cache.get(key)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+        last_error = "unreachable"
+        for attempt in range(self.ATTEMPTS):
+            if attempt:
+                await self.limiter.sleep(self.retry_delay * attempt)
             await self.limiter.wait()
             try:
                 response = await self.http.get(self.base_url + path, params=params, headers={"User-Agent": USER_AGENT})
             except httpx.TransportError as error:
-                if attempt == 1:
-                    raise CatalogUnavailable(str(error)) from error
+                last_error = str(error) or type(error).__name__
                 continue
             if response.status_code == 404:
                 raise NotFound(path)
             if response.status_code in (429, 500, 502, 503, 504):
-                if attempt == 1:
-                    raise CatalogUnavailable(f"HTTP {response.status_code}")
+                last_error = f"HTTP {response.status_code}"
                 continue
             response.raise_for_status()
-            return response.json()
-        raise CatalogUnavailable("unreachable")
+            data = response.json()
+            if len(self._cache) >= self.CACHE_SIZE:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[key] = (time.monotonic() + self.CACHE_SECONDS, data)
+            return data
+        raise CatalogUnavailable(last_error)
 
     def cover_url(self, release_group_id: str, size: int = 250) -> str:
         return f"{self.coverart_url}/release-group/{release_group_id}/front-{size}"

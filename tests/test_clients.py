@@ -73,11 +73,22 @@ async def test_musicbrainz_sends_user_agent_and_maps_albums():
 
 
 @respx.mock
-async def test_musicbrainz_retries_once_then_gives_up():
+async def test_musicbrainz_retries_then_gives_up():
     client = mb_client()
     route = respx.get(f"{MB}/release-group").respond(503)
     with pytest.raises(CatalogUnavailable):
         await client.search_albums("x")
+    assert route.call_count == MusicBrainzClient.ATTEMPTS
+
+
+@respx.mock
+async def test_musicbrainz_busy_then_ok_and_cached():
+    client = mb_client()
+    route = respx.get(f"{MB}/release-group").mock(
+        side_effect=[httpx.Response(503), httpx.Response(200, json={"release-groups": []})]
+    )
+    assert await client.search_albums("x") == []
+    assert await client.search_albums("x") == []
     assert route.call_count == 2
 
 
