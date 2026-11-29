@@ -66,11 +66,15 @@ async def search(
     session: SessionDep,
     _user: UserDep,
     q: str = Query(min_length=1, max_length=200),
-    type: Literal["album", "artist"] = "album",
+    type: Literal["album", "artist", "track"] = "album",
 ) -> dict:
     try:
         if type == "artist":
             return {"artists": await services.musicbrainz.search_artists(q)}
+        if type == "track":
+            songs = await services.musicbrainz.search_tracks(q)
+            await _mark([song["album"] for song in songs], q, services, session)
+            return {"tracks": songs}
         albums = await services.musicbrainz.search_albums(q)
     except CatalogUnavailable as error:
         raise api_error(502, "catalog_unavailable", "MusicBrainz is not answering, try again later") from error

@@ -58,6 +58,42 @@ async def test_artist_search_adds_photos_by_name():
 
 
 @respx.mock
+async def test_track_search_picks_the_studio_album():
+    client = mb_client()
+    respx.get(f"{MB}/recording").respond(
+        json={
+            "recordings": [
+                {
+                    "id": "r1",
+                    "title": "Margherita",
+                    "length": 260000,
+                    "artist-credit": [{"name": "Riccardo Cocciante", "artist": {"id": "a1"}}],
+                    "releases": [
+                        {
+                            "date": "1990",
+                            "release-group": {
+                                "id": "live",
+                                "title": "Live",
+                                "primary-type": "Album",
+                                "secondary-types": ["Live"],
+                            },
+                        },
+                        {
+                            "date": "1976",
+                            "release-group": {"id": "rg", "title": "Concerto per Margherita", "primary-type": "Album"},
+                        },
+                    ],
+                }
+            ]
+        }
+    )
+    [song] = await client.search_tracks("margherita")
+    assert song["title"] == "Margherita" and song["lengthMs"] == 260000
+    assert song["album"]["id"] == "rg" and song["album"]["year"] == 1976
+    assert song["album"]["artist"] == "Riccardo Cocciante"
+
+
+@respx.mock
 async def test_musicbrainz_sends_user_agent_and_maps_albums():
     client = mb_client()
     route = respx.get(f"{MB}/release-group").respond(

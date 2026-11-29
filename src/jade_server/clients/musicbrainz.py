@@ -151,6 +151,48 @@ class MusicBrainzClient:
             artist["imageUrl"] = photos.get(_loose(artist["name"])) or await self.artist_photo(artist["name"])
         return artists
 
+    async def search_tracks(self, query: str, limit: int = 25) -> list[dict[str, Any]]:
+        """Songs, each with the album it comes from (studio album first, then the oldest release)."""
+        data = await self._get("/recording", {"query": query, "limit": str(limit)})
+        songs: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for rec in data.get("recordings", []):
+            groups = []
+            for release in rec.get("releases") or []:
+                rg = release.get("release-group") or {}
+                if rg.get("id"):
+                    groups.append((rg, release.get("date") or ""))
+            if not groups:
+                continue
+
+            def rank(item: tuple[dict[str, Any], str]) -> tuple[bool, bool, str]:
+                rg, date = item
+                return (rg.get("primary-type") != "Album", bool(rg.get("secondary-types")), date or "9999")
+
+            rg, date = min(groups, key=rank)
+            artist = _artist_credit(rec.get("artist-credit"))
+            key = (_loose(rec.get("title", "")), rg["id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            album = self._album(
+                {
+                    **rg,
+                    "artist-credit": rec.get("artist-credit"),
+                    "first-release-date": rg.get("first-release-date") or date,
+                }
+            )
+            songs.append(
+                {
+                    "id": rec["id"],
+                    "title": rec.get("title", ""),
+                    "artist": artist,
+                    "lengthMs": rec.get("length"),
+                    "album": album,
+                }
+            )
+        return songs
+
     async def artist_photos(self, query: str) -> dict[str, str]:
         """Artist photos by name, from Deezer's public search (MusicBrainz has no images). Never fails."""
         if not self.photos_url:
