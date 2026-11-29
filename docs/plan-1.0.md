@@ -2,7 +2,7 @@
 
 > **Per agenti:** SOTTO-SKILL RICHIESTA: superpowers:subagent-driven-development (consigliata) o superpowers:executing-plans, task per task. I passi usano le caselle (`- [ ]`). Ogni task segue TDD: test che falliscono, implementazione, test verdi, commit.
 
-**Obiettivo:** dall'app Jade si cerca un album su MusicBrainz, lo si richiede, e Jade-Server lo procura da Soulseek (via slskd), lo verifica, lo tagga e lo mette nella cartella che Jellyfin legge. Poco dopo l'album compare nell'app.
+**Obiettivo:** dall'app Jade si cerca un album su MusicBrainz, lo si richiede, e Jade-Server ne cerca una copia con slskd, la verifica, lo tagga e lo mette nella cartella che Jellyfin legge. Poco dopo l'album compare nell'app.
 
 **Dove gira:** a casa, sulla stessa macchina di Jellyfin (decisione di Mattia, 28 nov 2026). Scrive direttamente nella cartella della musica.
 

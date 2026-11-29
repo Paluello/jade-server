@@ -1,6 +1,6 @@
 """The import folder: albums you already own (bought, ripped from a CD) waiting to be filed.
 
-It is read like a Soulseek search: every folder with audio files becomes a candidate, scored
+It is read like a search: every folder with audio files becomes a candidate, scored
 against the edition that was asked for. Files are moved into the library only when they match.
 """
 
