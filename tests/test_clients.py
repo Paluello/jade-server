@@ -379,3 +379,23 @@ async def test_listenbrainz_falls_back_to_the_artist_radio():
     )
     similar = await lb_client().similar_artists(RADIOHEAD)
     assert similar == [{"id": "ba853904-ae25-4ebb-89d6-c44cfbd71bd2", "name": "Blur", "score": 1.0}]
+
+
+@respx.mock
+async def test_library_listing_waits_and_tries_a_slow_page_again():
+    client = JellyfinClient("http://jf", "key")
+    route = respx.get("http://jf/Items").mock(
+        side_effect=[httpx.ReadTimeout("slow"), httpx.Response(200, json={"Items": [{"Id": "t1", "Name": "A"}]})]
+    )
+    got = [t async for page in client.library_tracks() for t in page]
+    assert [t.id for t in got] == ["t1"]
+    assert route.call_count == 2
+    assert route.calls[0].request.url.params["EnableTotalRecordCount"] == "false"
+
+
+@respx.mock
+async def test_library_listing_gives_up_after_three_tries():
+    client = JellyfinClient("http://jf", "key")
+    respx.get("http://jf/Items").mock(side_effect=httpx.ReadTimeout("slow"))
+    with pytest.raises(JellyfinUnreachable):
+        [t async for page in client.library_tracks() for t in page]
