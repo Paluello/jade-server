@@ -1,0 +1,53 @@
+# Jade-Server next to Jellyfin, on the same machine.
+# 1. Copy .env.example to .env and fill it in.
+# 2. MUSIC_DIR must be the same folder Jellyfin reads.
+# 3. docker compose up -d
+
+services:
+  jade-server:
+    image: ghcr.io/paluello/jade-server:latest
+    build: .
+    container_name: jade-server
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    env_file: .env
+    environment:
+      JADE_SLSKD_URL: http://slskd:5030
+      JADE_IMPORT_DIR: /import
+    ports:
+      - "8484:8484"
+    volumes:
+      - ./data/jade:/data
+      - ${MUSIC_DIR}:/music
+      - ./data/slskd/downloads:/downloads
+      # Albums you already own (bought, ripped): Jade-Server looks here before anything else.
+      - ${IMPORT_DIR:-./data/import}:/import
+    depends_on:
+      - slskd
+
+  slskd:
+    image: slskd/slskd:latest
+    container_name: slskd
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      SLSKD_REMOTE_CONFIGURATION: "true"
+      # Listen on IPv4 too: on some NAS (UGREEN) "[::]" alone refuses IPv4 connections.
+      SLSKD_HTTP_IP_ADDRESS: 0.0.0.0
+      SLSKD_SLSK_USERNAME: ${SOULSEEK_USERNAME}
+      SLSKD_SLSK_PASSWORD: ${SOULSEEK_PASSWORD}
+      SLSKD_DOWNLOADS_DIR: /downloads
+      # Shares SHARE_DIR, an empty folder by default: nothing is shared unless you choose.
+      # Share only files you have the right to share (see "Uso responsabile" in the README).
+      SLSKD_SHARED_DIR: /shared
+      SLSKD_API_KEY: ${JADE_SLSKD_API_KEY}
+      SLSKD_NO_AUTH: "false"
+      SLSKD_USERNAME: ${SLSKD_WEB_USERNAME:-slskd}
+      SLSKD_PASSWORD: ${SLSKD_WEB_PASSWORD}
+    ports:
+      - "5030:5030"      # slskd web page
+      - "50300:50300"    # Soulseek port, forward it on the router for better speeds
+    volumes:
+      - ./data/slskd:/app
+      - ./data/slskd/downloads:/downloads
+      - ${SHARE_DIR:-./data/shared}:/shared:ro

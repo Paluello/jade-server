@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+
+from jade_server import __version__
+from jade_server.clients.jellyfin import InvalidCredentials, JellyfinUnreachable
+from jade_server.deps import ServicesDep, SessionDep, UserDep, api_error
+from jade_server.models import Source, User, utcnow
+from jade_server.security import issue_token
+
+router = APIRouter()
+
+
+class LoginBody(BaseModel):
+    username: str
+    password: str = ""
+
+
+class TokenLoginBody(BaseModel):
+    token: str = Field(min_length=8, max_length=512)
+
+
+def user_json(user: User) -> dict:
+    return {"id": user.id, "name": user.name, "isAdmin": user.is_admin}
+
+
+@router.get("/health")
+async def health(services: ServicesDep) -> dict:
+    settings = services.settings
+    jellyfin_ok = await services.jellyfin.ping()
+    sources = []
+    if settings.import_dir is not None:
+        import_ok = settings.import_dir.is_dir()
+        sources.append({"id": Source.IMPORT, "name": Source.NAMES[Source.IMPORT], "ok": import_ok})
+    slskd_status = "disabled"
+    if settings.slskd_enabled:
+        slskd_ok = await services.slskd.ping()
+        slskd_status = "ok" if slskd_ok else "unreachable"
+        sources.append({"id": Source.SOULSEEK, "name": Source.NAMES[Source.SOULSEEK], "ok": slskd_ok})
+    return {
+        "name": "Jade-Server",
+        "version": __version__,
+        "jellyfin": "ok" if jellyfin_ok else "unreachable",
+        "slskd": slskd_status,  # kept for apps older than 1.3
+        "sources": sources,
+    }
+
+
+@router.post("/auth/login")
+async def login(body: LoginBody, services: ServicesDep, session: SessionDep) -> dict:
+    try:
+        account = await services.jellyfin.authenticate(body.username, body.password)
+    except InvalidCredentials as error:
+        raise api_error(401, "invalid_credentials", "Wrong Jellyfin username or password") from error
+    except JellyfinUnreachable as error:
+        raise api_error(503, "jellyfin_unreachable", "Jade-Server cannot reach Jellyfin") from error
+    return await _sign_in(account, services, session)
+
+
+@router.post("/auth/jellyfin")
+async def login_with_jellyfin_token(body: TokenLoginBody, services: ServicesDep, session: SessionDep) -> dict:
+    """Sign in with the Jellyfin session the app already has, so nobody types a password twice."""
+    try:
+        account = await services.jellyfin.user_from_token(body.token)
+    except InvalidCredentials as error:
+        raise api_error(401, "invalid_credentials", "This Jellyfin session is not valid on this server") from error
+    except JellyfinUnreachable as error:
+        raise api_error(503, "jellyfin_unreachable", "Jade-Server cannot reach Jellyfin") from error
+    return await _sign_in(account, services, session)
+
+
+async def _sign_in(account, services: ServicesDep, session: SessionDep) -> dict:
+    user = await session.get(User, account.id)
+    if user is None:
+        user = User(id=account.id, name=account.name, is_admin=account.is_admin)
+        session.add(user)
+    user.name, user.is_admin, user.last_seen = account.name, account.is_admin, utcnow()
+    await session.commit()
+    token = issue_token(user.id, services.settings.signing_key, services.settings.token_days)
+    return {"token": token, "user": user_json(user)}
+
+
+@router.get("/auth/me")
+async def me(user: UserDep) -> dict:
+    return user_json(user)

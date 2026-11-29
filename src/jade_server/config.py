@@ -1,0 +1,77 @@
+"""Settings, read from JADE_* environment variables or a .env file."""
+
+from __future__ import annotations
+
+import secrets
+from functools import cached_property
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="JADE_", env_file=".env", extra="ignore")
+
+    jellyfin_url: str = "http://jellyfin:8096"
+    jellyfin_api_key: str = ""
+
+    music_dir: Path
+    data_dir: Path = Path("/data")
+
+    # Sources, tried in this order. The import folder is a place where you drop albums you
+    # already own (bought, ripped); Soulseek goes through slskd and can be turned off.
+    import_dir: Path | None = None
+    slskd_enabled: bool = True
+    slskd_url: str = "http://slskd:5030"
+    slskd_api_key: str = ""
+    slskd_downloads_dir: Path = Path("/downloads")
+
+    preferred_formats_raw: str = Field(default="flac,mp3-320", alias="JADE_PREFERRED_FORMATS")
+
+    musicbrainz_url: str = "https://musicbrainz.org/ws/2"
+    coverart_url: str = "https://coverartarchive.org"
+
+    secret_key: str = ""
+    token_days: int = 90
+    max_active_requests: int = 2
+    max_candidates_per_request: int = 3
+    trash_days: int = 30
+    search_timeout_seconds: int = 90
+    download_stall_hours: int = 6
+    worker_interval_seconds: float = 3.0
+
+    @property
+    def preferred_formats(self) -> list[str]:
+        return [f.strip().lower() for f in self.preferred_formats_raw.split(",") if f.strip()]
+
+    @property
+    def import_enabled(self) -> bool:
+        return self.import_dir is not None
+
+    @property
+    def database_path(self) -> Path:
+        return self.data_dir / "jade.db"
+
+    @property
+    def trash_dir(self) -> Path:
+        return self.data_dir / "trash"
+
+    @property
+    def tmp_dir(self) -> Path:
+        """Staging folder inside the music folder, so the final move is an atomic rename."""
+        return self.music_dir / ".jade-tmp"
+
+    @cached_property
+    def signing_key(self) -> str:
+        """JADE_SECRET_KEY, or a random key generated once and kept in the data folder."""
+        if self.secret_key:
+            return self.secret_key
+        path = self.data_dir / "secret.key"
+        if path.exists():
+            return path.read_text().strip()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        key = secrets.token_urlsafe(48)
+        path.write_text(key)
+        path.chmod(0o600)
+        return key
