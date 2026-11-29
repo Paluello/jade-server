@@ -143,9 +143,26 @@ async def test_jellyfin_login_and_errors():
 @respx.mock
 async def test_jellyfin_refresh_uses_api_key():
     client = JellyfinClient("http://jf:8096", api_key="secret")
+    respx.get("http://jf:8096/Library/VirtualFolders").respond(json=[])
     route = respx.post("http://jf:8096/Library/Refresh").respond(204)
     await client.refresh_library()
     assert 'Token="secret"' in route.calls[0].request.headers["Authorization"]
+
+
+@respx.mock
+async def test_jellyfin_refresh_scans_only_music_libraries():
+    client = JellyfinClient("http://jf:8096", api_key="secret")
+    respx.get("http://jf:8096/Library/VirtualFolders").respond(
+        json=[
+            {"Name": "Film", "CollectionType": "movies", "ItemId": "f1"},
+            {"Name": "Musica", "CollectionType": "music", "ItemId": "m1"},
+        ]
+    )
+    music = respx.post("http://jf:8096/Items/m1/Refresh").respond(204)
+    full = respx.post("http://jf:8096/Library/Refresh").respond(204)
+    await client.refresh_library()
+    assert music.call_count == 1 and music.calls[0].request.url.params["Recursive"] == "true"
+    assert full.call_count == 0
 
 
 @respx.mock

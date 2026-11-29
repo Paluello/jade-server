@@ -88,9 +88,25 @@ class JellyfinClient:
         )
 
     async def refresh_library(self) -> None:
-        response = await self._request("POST", "/Library/Refresh", token=self.api_key)
-        if response.status_code >= 400:
-            raise JellyfinError(f"Library refresh failed: HTTP {response.status_code}")
+        """Scans only the music libraries (a full scan also walks films and series and can take an hour)."""
+        music_ids: list[str] = []
+        folders = await self._request("GET", "/Library/VirtualFolders", token=self.api_key)
+        if folders.status_code == 200:
+            music_ids = [f["ItemId"] for f in folders.json() if f.get("CollectionType") == "music" and f.get("ItemId")]
+        if not music_ids:
+            response = await self._request("POST", "/Library/Refresh", token=self.api_key)
+            if response.status_code >= 400:
+                raise JellyfinError(f"Library refresh failed: HTTP {response.status_code}")
+            return
+        for item_id in music_ids:
+            response = await self._request(
+                "POST",
+                f"/Items/{item_id}/Refresh",
+                token=self.api_key,
+                params={"Recursive": "true", "MetadataRefreshMode": "Default", "ImageRefreshMode": "Default"},
+            )
+            if response.status_code >= 400:
+                raise JellyfinError(f"Library refresh failed: HTTP {response.status_code}")
 
     async def search_albums(self, term: str, limit: int = 50) -> list[LibraryAlbum]:
         """Albums in the library matching a search term, with their MusicBrainz ids when tagged."""
