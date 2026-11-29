@@ -29,7 +29,7 @@ git clone https://github.com/Paluello/jade-server.git
 cd jade-server
 cp .env.example .env
 nano .env                      # cartella musica, Jellyfin, sorgenti
-mkdir -p data/jade data/slskd/downloads data/import
+mkdir -p data/jade data/slskd/downloads data/import data/shared
 docker compose up -d --build
 ```
 
@@ -37,7 +37,7 @@ Poi:
 
 1. **Chiave API di Jellyfin:** nel pannello di Jellyfin, *Dashboard › Chiavi API › +*, chiamala "Jade-Server" e incollala in `JADE_JELLYFIN_API_KEY`. Serve per aggiornare la libreria quando arriva un album.
 2. **Cartella di importazione:** di default è `data/import`; per usarne un'altra metti `IMPORT_DIR` nel `.env`. Un album per cartella. Quando un album combacia viene spostato in libreria, quindi la cartella si svuota da sola.
-3. **slskd (facoltativo):** il compose lo avvia già, con il tuo account Soulseek e la stessa chiave `JADE_SLSKD_API_KEY`. La sua pagina è su `http://<server>:5030`. Di default non condivide nessuna cartella. Se non vuoi usarlo, metti `JADE_SLSKD_ENABLED=false`.
+3. **slskd (facoltativo):** il compose lo avvia già, con il tuo account Soulseek e la stessa chiave `JADE_SLSKD_API_KEY`. La sua pagina è su `http://<server>:5030`. Di default condivide una cartella vuota (`data/shared`), quindi niente; per condividere altro metti `SHARE_DIR` nel `.env`. Se non vuoi usarlo, metti `JADE_SLSKD_ENABLED=false`.
 4. **Nell'app Jade:** *Account › Jade-Server*, indirizzo `http://<server>:8484`, e accedi con il tuo utente Jellyfin.
 
 Controllo veloce: `curl http://<server>:8484/api/v1/health` deve rispondere con `"jellyfin": "ok"` e l'elenco delle sorgenti, ognuna con `"ok": true`.
@@ -60,6 +60,7 @@ docker compose -f docker-compose.existing-slskd.yml up -d --build
 | `JADE_JELLYFIN_API_KEY` | Chiave API di Jellyfin |
 | `IMPORT_DIR` | Cartella di importazione sul server (di default `./data/import`) |
 | `JADE_SLSKD_ENABLED` | `false` per non usare Soulseek (di default `true`) |
+| `SHARE_DIR` | Cartella che slskd condivide, in sola lettura (di default `./data/shared`, vuota) |
 | `SOULSEEK_USERNAME`, `SOULSEEK_PASSWORD` | Account Soulseek, se lo usi |
 | `JADE_SLSKD_API_KEY` | Una stringa casuale lunga, condivisa tra Jade-Server e slskd |
 | `JADE_PREFERRED_FORMATS` | Formati in ordine di preferenza (`flac,mp3-320`) |
@@ -88,10 +89,10 @@ Tutto lo stato di Jade-Server sta in `data/jade` (database, chiave dei token, ce
 Jade-Server è uno strumento per ordinare la **tua** musica. Il progetto non ospita, non indicizza e non distribuisce musica, e non ha nessun accordo con Soulseek o con le case discografiche.
 
 - Richiedi, scarica e condividi solo musica che hai il diritto di avere: album che hai comprato, musica con licenza libera, registrazioni di artisti che la distribuiscono gratis.
-- Su Soulseek si trova anche materiale protetto da diritto d'autore. Scaricarlo senza permesso è illegale in molti paesi, Italia compresa, e **condividerlo è ancora più grave**. Per questo il compose non condivide niente: se vuoi condividere, scegli tu una cartella con file che puoi condividere.
+- Su Soulseek si trova anche materiale protetto da diritto d'autore. Scaricarlo senza permesso è illegale in molti paesi, Italia compresa, e **condividerlo è ancora più grave**. Per questo il compose non condivide niente: se vuoi condividere, scegli tu con `SHARE_DIR` una cartella con file che puoi condividere.
 - Chi installa e usa Jade-Server è responsabile di quello che ci passa.
 
-Se già usi slskd con una cartella condivisa (`SLSKD_SHARED_DIR` o `shares` nel suo `slskd.yml`), controllala: da questa versione il compose non la imposta più.
+Fino alla versione precedente il compose condivideva la cartella musica. Per tenere tutto com'era metti `SHARE_DIR` uguale a `MUSIC_DIR` nel `.env`, sapendo cosa condividi.
 
 ## API
 
