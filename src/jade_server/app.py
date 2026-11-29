@@ -43,7 +43,10 @@ def create_app(
             jellyfin=jellyfin or JellyfinClient(settings.jellyfin_url, settings.jellyfin_api_key),
             musicbrainz=musicbrainz or MusicBrainzClient(settings.musicbrainz_url, settings.coverart_url),
             slskd=slskd or SlskdClient(settings.slskd_url, settings.slskd_api_key),
-            listenbrainz=(listenbrainz or ListenBrainzClient(settings.listenbrainz_url))
+            listenbrainz=(
+                listenbrainz
+                or ListenBrainzClient(settings.listenbrainz_url, labs_url=settings.listenbrainz_labs_url or None)
+            )
             if settings.listenbrainz_enabled
             else None,
         )

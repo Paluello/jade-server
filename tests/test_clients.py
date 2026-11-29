@@ -335,3 +335,67 @@ async def test_artist_profile_keeps_tags_and_artist_links():
     assert profile["genres"] == [{"name": "art pop", "count": 3}]
     assert profile["relations"] == [{"type": "collaboration", "direction": "forward", "id": "a2", "name": "Alice"}]
     assert respx.calls.last.request.url.params["inc"] == "tags+genres+artist-rels"
+
+
+RADIOHEAD = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
+
+
+def lb_client():
+    from jade_server.clients.listenbrainz import ListenBrainzClient
+
+    fake = FakeTime()
+    return ListenBrainzClient(limiter=RateLimiter(1.0, clock=fake.clock, sleep=fake.sleep))
+
+
+@respx.mock
+async def test_listenbrainz_prefers_the_ranked_labs_list():
+    # Shape seen from the NAS on 29 Nov 2026.
+    respx.get("https://labs.api.listenbrainz.org/similar-artists/json").respond(
+        json=[
+            {"artist_mbid": "5b11f4ce-a62d-471e-81fc-a69a8278c7da", "name": "Nirvana", "score": 11156},
+            {"artist_mbid": "9c9f1380-2516-4fc9-a3e6-f9f61941d090", "name": "Muse", "score": 5578},
+            {"artist_mbid": RADIOHEAD, "name": "Radiohead", "score": 1},
+        ]
+    )
+    radio = respx.get(f"https://api.listenbrainz.org/1/lb-radio/artist/{RADIOHEAD}")
+    similar = await lb_client().similar_artists(RADIOHEAD)
+    assert similar == [
+        {"id": "5b11f4ce-a62d-471e-81fc-a69a8278c7da", "name": "Nirvana", "score": 1.0},
+        {"id": "9c9f1380-2516-4fc9-a3e6-f9f61941d090", "name": "Muse", "score": 0.5},
+    ]
+    assert not radio.called
+
+
+@respx.mock
+async def test_listenbrainz_falls_back_to_the_artist_radio():
+    respx.get("https://labs.api.listenbrainz.org/similar-artists/json").respond(500)
+    respx.get(f"https://api.listenbrainz.org/1/lb-radio/artist/{RADIOHEAD}").respond(
+        json={
+            RADIOHEAD: [{"similar_artist_mbid": RADIOHEAD, "similar_artist_name": "Radiohead"}],
+            "ba853904-ae25-4ebb-89d6-c44cfbd71bd2": [
+                {"similar_artist_mbid": "ba853904-ae25-4ebb-89d6-c44cfbd71bd2", "similar_artist_name": "Blur"}
+            ],
+        }
+    )
+    similar = await lb_client().similar_artists(RADIOHEAD)
+    assert similar == [{"id": "ba853904-ae25-4ebb-89d6-c44cfbd71bd2", "name": "Blur", "score": 1.0}]
+
+
+@respx.mock
+async def test_library_listing_waits_and_tries_a_slow_page_again():
+    client = JellyfinClient("http://jf", "key")
+    route = respx.get("http://jf/Items").mock(
+        side_effect=[httpx.ReadTimeout("slow"), httpx.Response(200, json={"Items": [{"Id": "t1", "Name": "A"}]})]
+    )
+    got = [t async for page in client.library_tracks() for t in page]
+    assert [t.id for t in got] == ["t1"]
+    assert route.call_count == 2
+    assert route.calls[0].request.url.params["EnableTotalRecordCount"] == "false"
+
+
+@respx.mock
+async def test_library_listing_gives_up_after_three_tries():
+    client = JellyfinClient("http://jf", "key")
+    respx.get("http://jf/Items").mock(side_effect=httpx.ReadTimeout("slow"))
+    with pytest.raises(JellyfinUnreachable):
+        [t async for page in client.library_tracks() for t in page]

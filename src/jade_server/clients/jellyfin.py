@@ -236,18 +236,30 @@ class JellyfinClient:
 
     # ----- library index (suggestions) -----
 
-    LIBRARY_PAGE = 500
+    # Small pages and a long wait: on a NAS, Jellyfin can take more than a minute for 500 songs.
+    LIBRARY_PAGE = 200
+    LIBRARY_TIMEOUT = 180
+    LIBRARY_ATTEMPTS = 3
+
+    async def _library_page(self, params: dict[str, str]) -> httpx.Response:
+        """One page of a long listing; a timeout or dropped connection is tried again twice."""
+        params = {**params, "EnableTotalRecordCount": "false"}
+        for attempt in range(self.LIBRARY_ATTEMPTS):
+            try:
+                return await self._request(
+                    "GET", "/Items", token=self.api_key, timeout=self.LIBRARY_TIMEOUT, params=params
+                )
+            except JellyfinUnreachable:
+                if attempt == self.LIBRARY_ATTEMPTS - 1:
+                    raise
+        raise AssertionError("unreachable")
 
     async def library_tracks(self) -> AsyncIterator[list[LibraryTrack]]:
         """Every song in the library, a page at a time, with MusicBrainz ids and genres."""
         start = 0
         while True:
-            response = await self._request(
-                "GET",
-                "/Items",
-                token=self.api_key,
-                timeout=60,
-                params={
+            response = await self._library_page(
+                {
                     "IncludeItemTypes": "Audio",
                     "Recursive": "true",
                     "Fields": "ProviderIds,Genres",
@@ -256,7 +268,7 @@ class JellyfinClient:
                     "SortBy": "SortName",
                     "StartIndex": str(start),
                     "Limit": str(self.LIBRARY_PAGE),
-                },
+                }
             )
             if response.status_code >= 400:
                 raise JellyfinError(f"Library listing failed: HTTP {response.status_code}")
@@ -273,12 +285,8 @@ class JellyfinClient:
         for filter_name in ("IsPlayed", "IsFavorite"):
             start = 0
             while True:
-                response = await self._request(
-                    "GET",
-                    "/Items",
-                    token=self.api_key,
-                    timeout=60,
-                    params={
+                response = await self._library_page(
+                    {
                         "userId": user_id,
                         "IncludeItemTypes": "Audio",
                         "Recursive": "true",
@@ -287,7 +295,7 @@ class JellyfinClient:
                         "EnableUserData": "true",
                         "StartIndex": str(start),
                         "Limit": str(self.LIBRARY_PAGE),
-                    },
+                    }
                 )
                 if response.status_code >= 400:
                     raise JellyfinError(f"Play data failed: HTTP {response.status_code}")

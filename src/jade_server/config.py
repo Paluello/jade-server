@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     # Similar artists from ListenBrainz (only artist ids are sent). Off: suggestions use MusicBrainz alone.
     listenbrainz_enabled: bool = True
     listenbrainz_url: str = "https://api.listenbrainz.org"
+    listenbrainz_labs_url: str = "https://labs.api.listenbrainz.org"
 
     @property
     def preferred_formats(self) -> list[str]:
