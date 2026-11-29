@@ -19,8 +19,17 @@ def _normal(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
 
-async def _mark(albums: list[dict], query: str, services: ServicesDep, session: SessionDep) -> list[dict]:
-    """Adds inLibrary (found in Jellyfin) and requestId (already asked for) to each album."""
+def _title(text: str) -> str:
+    """Album title without "(Remastered)", "[Deluxe]" and similar."""
+    return _normal(re.sub(r"[(\[][^)\]]*[)\]]", " ", text or ""))
+
+
+async def _mark(
+    albums: list[dict], query: str, services: ServicesDep, session: SessionDep, *, by_artist: bool = False
+) -> list[dict]:
+    """Adds inLibrary (found in Jellyfin) and requestId (already asked for) to each album.
+
+    With by_artist, `query` is the artist's name and the library is read by artist, so titles alone match."""
     ids = [a["id"] for a in albums]
     requested = {}
     if ids:
@@ -31,13 +40,20 @@ async def _mark(albums: list[dict], query: str, services: ServicesDep, session: 
         )
         requested = {rg: (rid, state) for rg, rid, state in rows}
     try:
-        library = await services.jellyfin.search_albums(query)
+        if by_artist:
+            library = await services.jellyfin.albums_by_artist(query)
+        else:
+            library = await services.jellyfin.search_albums(query)
     except Exception:  # noqa: BLE001 - marking is a nicety, never a reason to fail the search
         library = []
     by_id = {a.release_group_id for a in library if a.release_group_id}
-    by_name = {(_normal(a.artist), _normal(a.name)) for a in library}
+    by_name = {(_normal(a.artist), _title(a.name)) for a in library}
+    titles = {_title(a.name) for a in library}
     for album in albums:
-        album["inLibrary"] = album["id"] in by_id or (_normal(album["artist"]), _normal(album["title"])) in by_name
+        same_title = _title(album["title"]) in titles if by_artist else False
+        album["inLibrary"] = (
+            album["id"] in by_id or same_title or (_normal(album["artist"]), _title(album["title"])) in by_name
+        )
         found = requested.get(album["id"])
         album["requestId"] = found[0] if found else None
         album["requestState"] = found[1] if found else None
@@ -69,7 +85,7 @@ async def artist(artist_id: str, services: ServicesDep, session: SessionDep, _us
         raise api_error(404, "not_found", "Artist not found") from error
     except CatalogUnavailable as error:
         raise api_error(502, "catalog_unavailable", "MusicBrainz is not answering, try again later") from error
-    data["albums"] = await _mark(data["albums"], data["name"], services, session)
+    data["albums"] = await _mark(data["albums"], data["name"], services, session, by_artist=True)
     return data
 
 

@@ -36,6 +36,10 @@ class LibraryAlbum:
     release_id: str | None
 
 
+def _loose(text: str) -> str:
+    return "".join(c for c in (text or "").casefold() if c.isalnum())
+
+
 AUTH = f'MediaBrowser Client="Jade-Server", Device="Jade-Server", DeviceId="jade-server", Version="{__version__}"'
 
 
@@ -108,21 +112,33 @@ class JellyfinClient:
             if response.status_code >= 400:
                 raise JellyfinError(f"Library refresh failed: HTTP {response.status_code}")
 
+    async def albums_by_artist(self, name: str) -> list[LibraryAlbum]:
+        """Albums in the library by an artist (matched by name), with their MusicBrainz ids when tagged."""
+        if not self.api_key:
+            return []
+        response = await self._request(
+            "GET", "/Artists/AlbumArtists", token=self.api_key, params={"SearchTerm": name, "Limit": "10"}
+        )
+        if response.status_code >= 400:
+            return []
+        wanted = _loose(name)
+        ids = [a["Id"] for a in response.json().get("Items", []) if _loose(a.get("Name", "")) == wanted]
+        if not ids:
+            return []
+        return await self._albums({"AlbumArtistIds": ",".join(ids), "Limit": "500"})
+
     async def search_albums(self, term: str, limit: int = 50) -> list[LibraryAlbum]:
         """Albums in the library matching a search term, with their MusicBrainz ids when tagged."""
         if not self.api_key:
             return []
+        return await self._albums({"SearchTerm": term, "Limit": str(limit)})
+
+    async def _albums(self, params: dict[str, str]) -> list[LibraryAlbum]:
         response = await self._request(
             "GET",
             "/Items",
             token=self.api_key,
-            params={
-                "IncludeItemTypes": "MusicAlbum",
-                "Recursive": "true",
-                "Fields": "ProviderIds",
-                "SearchTerm": term,
-                "Limit": str(limit),
-            },
+            params={"IncludeItemTypes": "MusicAlbum", "Recursive": "true", "Fields": "ProviderIds", **params},
         )
         if response.status_code >= 400:
             return []

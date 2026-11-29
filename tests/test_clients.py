@@ -35,11 +35,26 @@ async def test_musicbrainz_calls_are_one_second_apart():
     client = mb_client(fake)
     respx.get(f"{MB}/release-group").respond(json={"release-groups": []})
     respx.get(f"{MB}/artist").respond(json={"artists": []})
+    respx.get("https://api.deezer.com/search/artist").respond(json={"data": []})
     await client.search_albums("a")
     await client.search_artists("b")
     fake.now += 0.3
     await client.search_albums("c")
     assert fake.slept == [pytest.approx(1.0), pytest.approx(0.7)]
+
+
+@respx.mock
+async def test_artist_search_adds_photos_by_name():
+    client = mb_client()
+    respx.get(f"{MB}/artist").respond(
+        json={"artists": [{"id": "a1", "name": "Riccardo Cocciante"}, {"id": "a2", "name": "Altro"}]}
+    )
+    respx.get("https://api.deezer.com/search/artist").respond(
+        json={"data": [{"name": "Riccardo Cocciante", "picture_medium": "https://img/rc.jpg"}]}
+    )
+    artists = await client.search_artists("cocciante")
+    assert artists[0]["imageUrl"] == "https://img/rc.jpg"
+    assert artists[1]["imageUrl"] is None
 
 
 @respx.mock

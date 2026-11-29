@@ -53,6 +53,10 @@ def _artist_credit(credits: list[dict[str, Any]] | None) -> str:
     return "".join(c.get("name", c.get("artist", {}).get("name", "")) + c.get("joinphrase", "") for c in credits)
 
 
+def _loose(text: str) -> str:
+    return "".join(c for c in (text or "").casefold() if c.isalnum())
+
+
 def _year(date: str | None) -> int | None:
     if date and len(date) >= 4 and date[:4].isdigit():
         return int(date[:4])
@@ -66,7 +70,10 @@ class MusicBrainzClient:
         coverart_url: str = "https://coverartarchive.org",
         http: httpx.AsyncClient | None = None,
         limiter: RateLimiter | None = None,
+        photos_url: str = "https://api.deezer.com",
     ) -> None:
+        self.photos_url = photos_url.rstrip("/")
+        self._photos: dict[str, str | None] = {}
         self.base_url = base_url.rstrip("/")
         self.coverart_url = coverart_url.rstrip("/")
         self.http = http or httpx.AsyncClient(timeout=8, follow_redirects=True)
@@ -129,15 +136,44 @@ class MusicBrainzClient:
 
     async def search_artists(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         data = await self._get("/artist", {"query": query, "limit": str(limit)})
-        return [
+        artists = [
             {
                 "id": a["id"],
                 "name": a.get("name", ""),
                 "disambiguation": a.get("disambiguation") or None,
                 "country": a.get("country"),
+                "imageUrl": None,
             }
             for a in data.get("artists", [])
         ]
+        photos = await self.artist_photos(query)
+        for artist in artists[:5]:
+            artist["imageUrl"] = photos.get(_loose(artist["name"])) or await self.artist_photo(artist["name"])
+        return artists
+
+    async def artist_photos(self, query: str) -> dict[str, str]:
+        """Artist photos by name, from Deezer's public search (MusicBrainz has no images). Never fails."""
+        if not self.photos_url:
+            return {}
+        try:
+            response = await self.http.get(
+                self.photos_url + "/search/artist", params={"q": query, "limit": "25"}, timeout=5
+            )
+            items = response.json().get("data", []) if response.status_code == 200 else []
+        except (httpx.HTTPError, ValueError):
+            return {}
+        photos: dict[str, str] = {}
+        for item in items:
+            name, picture = _loose(item.get("name", "")), item.get("picture_medium") or item.get("picture")
+            if name and picture and "/artist//" not in picture and name not in photos:
+                photos[name] = picture
+        return photos
+
+    async def artist_photo(self, name: str) -> str | None:
+        key = _loose(name)
+        if key not in self._photos:
+            self._photos[key] = (await self.artist_photos(name)).get(key)
+        return self._photos[key]
 
     async def artist(self, artist_id: str) -> dict[str, Any]:
         info = await self._get(f"/artist/{artist_id}", {})
@@ -145,7 +181,8 @@ class MusicBrainzClient:
         albums = [self._album(rg) for rg in groups.get("release-groups", [])]
         # Studio albums first (no secondary type such as Live or Compilation), newest first.
         albums.sort(key=lambda a: (bool(a["secondaryTypes"]), -(a["year"] or 0)))
-        return {"id": info["id"], "name": info.get("name", ""), "albums": albums}
+        name = info.get("name", "")
+        return {"id": info["id"], "name": name, "imageUrl": await self.artist_photo(name), "albums": albums}
 
     async def album(self, release_group_id: str) -> dict[str, Any]:
         rg = await self._get(f"/release-group/{release_group_id}", {"inc": "artist-credits"})

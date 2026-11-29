@@ -62,6 +62,9 @@ class FakeJellyfin:
     async def search_albums(self, term: str, limit: int = 50) -> list[LibraryAlbum]:
         return self.library
 
+    async def albums_by_artist(self, name: str) -> list[LibraryAlbum]:
+        return self.library
+
 
 class FakeMusicBrainz:
     def __init__(self) -> None:
