@@ -1,4 +1,4 @@
-"""Scoring Soulseek folders against the edition that was asked for.
+"""Scoring candidate folders (from Soulseek or the import folder) against the edition that was asked for.
 
 All weights live here so they can be tuned on real requests.
 """

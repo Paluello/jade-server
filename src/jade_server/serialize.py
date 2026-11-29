@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from jade_server.models import Candidate, CandidateStatus, Request, RequestState
+from jade_server.models import Candidate, CandidateStatus, Request, RequestState, Source
 
 
 def iso(value: datetime | None) -> str | None:
@@ -15,6 +15,8 @@ def iso(value: datetime | None) -> str | None:
 def candidate_json(c: Candidate) -> dict[str, Any]:
     return {
         "id": c.id,
+        "source": c.source,
+        "sourceName": Source.NAMES.get(c.source, c.source),
         "username": c.username,
         "folder": c.folder.replace("\\", "/").rsplit("/", 1)[-1],
         "path": c.folder,

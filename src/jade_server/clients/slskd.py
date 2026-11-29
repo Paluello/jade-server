@@ -1,4 +1,4 @@
-"""slskd REST API (Soulseek): searches and downloads."""
+"""slskd REST API: the optional Soulseek source (searches and downloads)."""
 
 from __future__ import annotations
 

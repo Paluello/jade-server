@@ -13,9 +13,13 @@ services:
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     env_file: .env
+    environment:
+      JADE_IMPORT_DIR: /import
     ports:
       - "8484:8484"
     volumes:
       - ./data/jade:/data
       - ${MUSIC_DIR}:/music
       - ${SLSKD_DOWNLOADS_DIR}:/downloads
+      # Albums you already own (bought, ripped): Jade-Server looks here before anything else.
+      - ${IMPORT_DIR:-./data/import}:/import

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from jade_server import __version__
 from jade_server.clients.jellyfin import InvalidCredentials, JellyfinUnreachable
 from jade_server.deps import ServicesDep, SessionDep, UserDep, api_error
-from jade_server.models import User, utcnow
+from jade_server.models import Source, User, utcnow
 from jade_server.security import issue_token
 
 router = APIRouter()
@@ -27,13 +27,23 @@ def user_json(user: User) -> dict:
 
 @router.get("/health")
 async def health(services: ServicesDep) -> dict:
+    settings = services.settings
     jellyfin_ok = await services.jellyfin.ping()
-    slskd_ok = await services.slskd.ping()
+    sources = []
+    if settings.import_dir is not None:
+        import_ok = settings.import_dir.is_dir()
+        sources.append({"id": Source.IMPORT, "name": Source.NAMES[Source.IMPORT], "ok": import_ok})
+    slskd_status = "disabled"
+    if settings.slskd_enabled:
+        slskd_ok = await services.slskd.ping()
+        slskd_status = "ok" if slskd_ok else "unreachable"
+        sources.append({"id": Source.SOULSEEK, "name": Source.NAMES[Source.SOULSEEK], "ok": slskd_ok})
     return {
         "name": "Jade-Server",
         "version": __version__,
         "jellyfin": "ok" if jellyfin_ok else "unreachable",
-        "slskd": "ok" if slskd_ok else "unreachable",
+        "slskd": slskd_status,  # kept for apps older than 1.3
+        "sources": sources,
     }
 
 

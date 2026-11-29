@@ -227,13 +227,16 @@ def move_to_trash(album_path: Path, trash_dir: Path, request_id: int) -> Path:
 
 
 def remove_sources(paths: list[Path], downloads_dir: Path) -> None:
-    """Deletes the downloaded copies once the album is safely in the library (only inside downloads)."""
+    """Deletes the source copies once the album is safely in the library (only inside `downloads_dir`)."""
     root = downloads_dir.resolve()
     folders = set()
     for path in paths:
         resolved = path.resolve()
         if root in resolved.parents and resolved.is_file():
-            resolved.unlink()
+            try:
+                resolved.unlink()
+            except OSError:
+                continue  # read-only folder: the album is in the library anyway
             folders.add(resolved.parent)
     for folder in folders:
         try:
