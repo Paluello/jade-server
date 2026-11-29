@@ -32,9 +32,9 @@ Poi:
 
 1. **Chiave API di Jellyfin:** nel pannello di Jellyfin, *Dashboard › Chiavi API › +*, chiamala "Jade-Server" e incollala in `JADE_JELLYFIN_API_KEY`. Serve per aggiornare la libreria quando arriva un album.
 2. **slskd:** il compose lo avvia già, con il tuo account Soulseek e la stessa chiave `JADE_SLSKD_API_KEY`. La sua pagina è su `http://<server>:5030`. Per scaricare più veloce, apri la porta `50300` sul router.
-3. **Nell'app Jade:** *Account › Jade-Server*, indirizzo `http://<server>:8080`, e accedi con il tuo utente Jellyfin.
+3. **Nell'app Jade:** *Account › Jade-Server*, indirizzo `http://<server>:8484`, e accedi con il tuo utente Jellyfin.
 
-Controllo veloce: `curl http://<server>:8080/api/v1/health` deve rispondere con `"jellyfin": "ok"` e `"slskd": "ok"`.
+Controllo veloce: `curl http://<server>:8484/api/v1/health` deve rispondere con `"jellyfin": "ok"` e `"slskd": "ok"`.
 
 ### Variabili
 
@@ -69,7 +69,7 @@ Tutto lo stato di Jade-Server sta in `data/jade` (database, chiave dei token, ce
 
 ## API
 
-Tutto sotto `/api/v1`. La documentazione interattiva è su `http://<server>:8080/docs`. Il piano con il formato delle risposte è in [docs/plan-1.0.md](docs/plan-1.0.md).
+Tutto sotto `/api/v1`. La documentazione interattiva è su `http://<server>:8484/docs`. Il piano con il formato delle risposte è in [docs/plan-1.0.md](docs/plan-1.0.md).
 
 ## Sviluppo
 
