@@ -139,5 +139,6 @@ class Play(Base):
     track_id: Mapped[str] = mapped_column(String, index=True)
     started_at: Mapped[datetime] = mapped_column()
     seconds_played: Mapped[float] = mapped_column(Float)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     skipped: Mapped[bool] = mapped_column(Boolean, default=False)
     source: Mapped[str | None] = mapped_column(String, nullable=True)
