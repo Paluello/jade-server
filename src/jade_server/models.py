@@ -139,5 +139,96 @@ class Play(Base):
     track_id: Mapped[str] = mapped_column(String, index=True)
     started_at: Mapped[datetime] = mapped_column()
     seconds_played: Mapped[float] = mapped_column(Float)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     skipped: Mapped[bool] = mapped_column(Boolean, default=False)
     source: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+# ----- Library index, for suggestions -----
+
+
+class LibraryTrackRow(Base):
+    """A song in Jellyfin as of the last library index, with its MusicBrainz ids when tagged."""
+
+    __tablename__ = "library_tracks"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String)
+    album_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    album: Mapped[str | None] = mapped_column(String, nullable=True)
+    album_artist: Mapped[str | None] = mapped_column(String, nullable=True)
+    artists: Mapped[list[Any]] = mapped_column(default=list)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    genres: Mapped[list[Any]] = mapped_column(default=list)
+    recording_mbid: Mapped[str | None] = mapped_column(String, nullable=True)
+    artist_mbids: Mapped[list[Any]] = mapped_column(default=list)
+    album_artist_mbids: Mapped[list[Any]] = mapped_column(default=list)
+    release_group_mbid: Mapped[str | None] = mapped_column(String, nullable=True)
+    seen_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class UserTrackStat(Base):
+    """Plays and hearts from Jellyfin (every app), per person and song."""
+
+    __tablename__ = "user_track_stats"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    track_id: Mapped[str] = mapped_column(String, primary_key=True)
+    play_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_played_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    is_favorite: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ArtistProfile(Base):
+    """What MusicBrainz says about an artist: tags, genres, links to other artists. Kept for 30 days."""
+
+    __tablename__ = "artist_profiles"
+
+    mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, default="")
+    tags: Mapped[list[Any]] = mapped_column(default=list)
+    genres: Mapped[list[Any]] = mapped_column(default=list)
+    relations: Mapped[list[Any]] = mapped_column(default=list)
+    missing: Mapped[bool] = mapped_column(Boolean, default=False)
+    fetched_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Meta(Base):
+    """Small facts the server remembers, such as when the library was last indexed."""
+
+    __tablename__ = "meta"
+
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+class SimilarArtist(Base):
+    """Artists people listen to together (ListenBrainz), for artists in the library."""
+
+    __tablename__ = "similar_artists"
+
+    artist_mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    similar_mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, default="")
+    score: Mapped[float] = mapped_column(Float)
+
+
+class SimilarFetch(Base):
+    """When similar artists were last asked for an artist (also when there were none). Kept for 30 days."""
+
+    __tablename__ = "similar_fetches"
+
+    artist_mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    fetched_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class HiddenItem(Base):
+    """ "Non mi interessa": an artist, album or song a person doesn't want suggested again."""
+
+    __tablename__ = "hidden_items"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String, primary_key=True)
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    label: Mapped[str] = mapped_column(String, default="")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)

@@ -11,11 +11,13 @@ from fastapi.responses import JSONResponse
 
 from jade_server import __version__
 from jade_server.clients.jellyfin import JellyfinClient
+from jade_server.clients.listenbrainz import ListenBrainzClient
 from jade_server.clients.musicbrainz import MusicBrainzClient
 from jade_server.clients.slskd import SlskdClient
 from jade_server.config import Settings
 from jade_server.db import make_engine, make_sessionmaker, run_migrations
-from jade_server.routes import auth, catalog, plays, requests
+from jade_server.library import LibraryIndexer
+from jade_server.routes import auth, catalog, library, plays, requests, suggestions
 from jade_server.worker import Services, Worker
 
 
@@ -25,6 +27,7 @@ def create_app(
     jellyfin: JellyfinClient | None = None,
     musicbrainz: MusicBrainzClient | None = None,
     slskd: SlskdClient | None = None,
+    listenbrainz: ListenBrainzClient | None = None,
     start_worker: bool = True,
 ) -> FastAPI:
     settings = settings or Settings()
@@ -40,16 +43,23 @@ def create_app(
             jellyfin=jellyfin or JellyfinClient(settings.jellyfin_url, settings.jellyfin_api_key),
             musicbrainz=musicbrainz or MusicBrainzClient(settings.musicbrainz_url, settings.coverart_url),
             slskd=slskd or SlskdClient(settings.slskd_url, settings.slskd_api_key),
+            listenbrainz=(listenbrainz or ListenBrainzClient(settings.listenbrainz_url))
+            if settings.listenbrainz_enabled
+            else None,
         )
         worker = Worker(services)
+        indexer = LibraryIndexer(services)
         app.state.services = services
         app.state.worker = worker
+        app.state.indexer = indexer
         if start_worker:
             worker.start()
+            indexer.start()
         try:
             yield
         finally:
             await worker.stop()
+            await indexer.stop()
             await engine.dispose()
 
     app = FastAPI(title="Jade-Server", version=__version__, lifespan=lifespan)
@@ -59,7 +69,7 @@ def create_app(
         detail = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
         return JSONResponse(status_code=exc.status_code, content={"error": detail})
 
-    for module in (auth, catalog, requests, plays):
+    for module in (auth, catalog, requests, plays, library, suggestions):
         app.include_router(module.router, prefix="/api/v1")
     return app
 

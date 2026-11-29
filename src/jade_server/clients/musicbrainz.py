@@ -85,7 +85,7 @@ class MusicBrainzClient:
     CACHE_SECONDS = 600
     CACHE_SIZE = 300
 
-    async def _get(self, path: str, params: dict[str, str]) -> dict[str, Any]:
+    async def _get(self, path: str, params: dict[str, str], cache: bool = True) -> dict[str, Any]:
         """GET with the rate limit, a short cache, and retries: MusicBrainz often answers 503 when busy."""
         params = {**params, "fmt": "json"}
         key = path + "?" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
@@ -109,6 +109,8 @@ class MusicBrainzClient:
                 continue
             response.raise_for_status()
             data = response.json()
+            if not cache:
+                return data
             if len(self._cache) >= self.CACHE_SIZE:
                 self._cache.pop(next(iter(self._cache)))
             self._cache[key] = (time.monotonic() + self.CACHE_SECONDS, data)
@@ -225,6 +227,32 @@ class MusicBrainzClient:
         albums.sort(key=lambda a: (bool(a["secondaryTypes"]), -(a["year"] or 0)))
         name = info.get("name", "")
         return {"id": info["id"], "name": name, "imageUrl": await self.artist_photo(name), "albums": albums}
+
+    async def artist_profile(self, artist_id: str) -> dict[str, Any]:
+        """Tags, genres and links to other artists (band members, collaborations...), for suggestions.
+        Not kept in the short cache: the library index stores it in the database."""
+        data = await self._get(f"/artist/{artist_id}", {"inc": "tags+genres+artist-rels"}, cache=False)
+        relations = []
+        for rel in data.get("relations") or []:
+            target = rel.get("artist") or {}
+            if rel.get("target-type") == "artist" and target.get("id"):
+                relations.append(
+                    {
+                        "type": rel.get("type", ""),
+                        "direction": rel.get("direction", "forward"),
+                        "id": target["id"],
+                        "name": target.get("name", ""),
+                    }
+                )
+        return {
+            "id": data.get("id", artist_id),
+            "name": data.get("name", ""),
+            "tags": [{"name": t["name"], "count": t.get("count", 0)} for t in data.get("tags") or [] if t.get("name")],
+            "genres": [
+                {"name": g["name"], "count": g.get("count", 0)} for g in data.get("genres") or [] if g.get("name")
+            ],
+            "relations": relations,
+        }
 
     async def album(self, release_group_id: str) -> dict[str, Any]:
         rg = await self._get(f"/release-group/{release_group_id}", {"inc": "artist-credits"})

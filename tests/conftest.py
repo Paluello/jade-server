@@ -10,7 +10,14 @@ import pytest
 from asgi_lifespan import LifespanManager
 
 from jade_server.app import create_app
-from jade_server.clients.jellyfin import InvalidCredentials, JellyfinError, JellyfinUser, LibraryAlbum
+from jade_server.clients.jellyfin import (
+    InvalidCredentials,
+    JellyfinError,
+    JellyfinUser,
+    LibraryAlbum,
+    LibraryTrack,
+    UserTrackData,
+)
 from jade_server.clients.musicbrainz import NotFound
 from jade_server.config import Settings
 from jade_server.models import utcnow
@@ -35,6 +42,9 @@ class FakeJellyfin:
         self.refresh_calls = 0
         self.refresh_failures = 0
         self.library: list[LibraryAlbum] = []
+        self.tracks: list[LibraryTrack] = []
+        self.user_data: dict[str, list[UserTrackData]] = {}
+        self.listing_fails_after: int | None = None
         self.up = True
 
     async def ping(self) -> bool:
@@ -65,6 +75,25 @@ class FakeJellyfin:
     async def albums_by_artist(self, name: str) -> list[LibraryAlbum]:
         return self.library
 
+    async def library_tracks(self):
+        for start in range(0, len(self.tracks), 2):
+            if self.listing_fails_after is not None and start >= self.listing_fails_after:
+                raise JellyfinError("down")
+            yield self.tracks[start : start + 2]
+
+    async def user_track_data(self, user_id: str) -> list[UserTrackData]:
+        return self.user_data.get(user_id, [])
+
+
+class FakeListenBrainz:
+    def __init__(self) -> None:
+        self.similar: dict[str, list[dict[str, Any]]] = {}
+        self.calls: list[str] = []
+
+    async def similar_artists(self, artist_mbid: str, limit: int = 25) -> list[dict[str, Any]]:
+        self.calls.append(artist_mbid)
+        return self.similar.get(artist_mbid, [])
+
 
 class FakeMusicBrainz:
     def __init__(self) -> None:
@@ -78,6 +107,19 @@ class FakeMusicBrainz:
             "tracks": [dict(t) for t in TRACKS],
         }
         self.cover_bytes: bytes | None = b"\xff\xd8\xff\xe0fakejpeg"
+        self.profiles: dict[str, dict[str, Any]] = {}
+        self.profile_calls: list[str] = []
+        self.catalog_down = False
+
+    async def artist_profile(self, artist_id: str) -> dict[str, Any]:
+        from jade_server.clients.musicbrainz import CatalogUnavailable
+
+        self.profile_calls.append(artist_id)
+        if self.catalog_down:
+            raise CatalogUnavailable("down")
+        if artist_id not in self.profiles:
+            raise NotFound(artist_id)
+        return {"id": artist_id, "tags": [], "genres": [], "relations": [], **self.profiles[artist_id]}
 
     async def search_albums(self, query: str, limit: int = 25) -> list[dict[str, Any]]:
         return [
@@ -235,6 +277,7 @@ def settings(dirs: dict[str, Path]) -> Settings:
         slskd_downloads_dir=dirs["downloads"],
         secret_key="test-secret-that-is-long-enough-for-hs256",
         jellyfin_api_key="key",
+        profile_pause_seconds=0,
         _env_file=None,
     )
 
@@ -267,9 +310,19 @@ class Ctx:
 @pytest.fixture
 async def ctx(settings: Settings, dirs: dict[str, Path]):
     jellyfin, musicbrainz, slskd, clock = FakeJellyfin(), FakeMusicBrainz(), FakeSlskd(), Clock()
-    app = create_app(settings, jellyfin=jellyfin, musicbrainz=musicbrainz, slskd=slskd, start_worker=False)
+    listenbrainz = FakeListenBrainz()
+    app = create_app(
+        settings,
+        jellyfin=jellyfin,
+        musicbrainz=musicbrainz,
+        slskd=slskd,
+        listenbrainz=listenbrainz,
+        start_worker=False,
+    )
     async with LifespanManager(app):
         app.state.services.clock = clock
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield Ctx(app, client, jellyfin, musicbrainz, slskd, clock, dirs)
+            ctx = Ctx(app, client, jellyfin, musicbrainz, slskd, clock, dirs)
+            ctx.listenbrainz = listenbrainz
+            yield ctx

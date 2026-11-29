@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 from jade_server.clients.jellyfin import LibraryAlbum
 from jade_server.security import issue_token
 from tests.conftest import RG_ID
@@ -109,6 +111,35 @@ async def test_plays_are_saved_once(ctx):
     again = await ctx.client.post("/api/v1/plays", json=plays, headers=headers)
     assert first.json()["accepted"] == 2
     assert again.json()["accepted"] == 0
+
+
+async def test_plays_summary_counts_like_the_app(ctx):
+    headers = await ctx.login()
+    now = ctx.clock()
+    recent = now.isoformat() + "Z"
+    old = (now - timedelta(days=3)).isoformat() + "Z"
+    plays = [
+        # Half of a 3-minute song: counts.
+        {"trackId": "t1", "startedAt": recent, "secondsPlayed": 95, "durationSeconds": 180},
+        # 4 minutes of a 20-minute song: counts.
+        {"trackId": "t2", "startedAt": old, "secondsPlayed": 240, "durationSeconds": 1200},
+        # A skip.
+        {"trackId": "t3", "startedAt": recent, "secondsPlayed": 5, "durationSeconds": 200, "skipped": True},
+        # No duration from older apps: needs 4 minutes.
+        {"trackId": "t4", "startedAt": recent, "secondsPlayed": 100},
+    ]
+    assert (await ctx.client.post("/api/v1/plays", json=plays, headers=headers)).json()["accepted"] == 4
+    other = await ctx.login("anna", "pw")
+    await ctx.client.post("/api/v1/plays", json=plays[:1], headers=other)
+
+    summary = (await ctx.client.get("/api/v1/plays/summary", headers=headers)).json()
+    assert summary == {
+        "total": 4,
+        "counted": 2,
+        "skipped": 1,
+        "countedLast24h": 1,
+        "lastPlayedAt": now.isoformat() + "Z",
+    }
 
 
 async def test_plays_limit(ctx):

@@ -18,7 +18,7 @@ L'app funziona benissimo anche senza: Jade-Server aggiunge solo la ricerca onlin
 - Ricerca nelle sorgenti con un punteggio per ogni copia trovata: numero di brani, durate, formato preferito, velocità. Se la copia migliore è chiaramente giusta parte da sola, altrimenti scegli tu dall'app.
 - Verifica dei file, tag MusicBrainz, copertina, nomi ordinati: `Artista/Album (Anno)/NN - Titolo.ext`.
 - Coda che sopravvive ai riavvii, aggiornamenti in tempo reale verso l'app.
-- Raccolta degli ascolti, che resta sul tuo server (servirà per i consigli).
+- Suggerimenti dalla tua libreria, per ognuno: "Per te", "Riscopri" e radio da un brano, un album o un artista. Ogni suggerimento dice perché (vedi [Suggerimenti](#suggerimenti)).
 
 ## Installazione
 
@@ -65,7 +65,7 @@ docker compose -f docker-compose.existing-slskd.yml up -d --build
 | `JADE_SLSKD_API_KEY` | Una stringa casuale lunga, condivisa tra Jade-Server e slskd |
 | `JADE_PREFERRED_FORMATS` | Formati in ordine di preferenza (`flac,mp3-320`) |
 
-Altre, facoltative: `JADE_MAX_ACTIVE_REQUESTS` (richieste lavorate insieme, 2), `JADE_TRASH_DAYS` (giorni nel cestino, 30), `JADE_SEARCH_TIMEOUT_SECONDS` (90), `JADE_DOWNLOAD_STALL_HOURS` (6).
+Altre, facoltative: `JADE_MAX_ACTIVE_REQUESTS` (richieste lavorate insieme, 2), `JADE_TRASH_DAYS` (giorni nel cestino, 30), `JADE_SEARCH_TIMEOUT_SECONDS` (90), `JADE_DOWNLOAD_STALL_HOURS` (6), `JADE_LIBRARY_INTERVAL_HOURS` (ogni quante ore rilegge la libreria per i suggerimenti, 6), `JADE_LISTENBRAINZ_ENABLED` (`false` per non chiedere artisti simili a ListenBrainz).
 
 ### Aggiornare e fare il backup
 
@@ -83,6 +83,20 @@ Tutto lo stato di Jade-Server sta in `data/jade` (database, chiave dei token, ce
 - Una cartella già presente in libreria non viene mai sovrascritta.
 - Un album scartato va in `data/jade/trash` per 30 giorni, poi viene cancellato.
 - Jade-Server non cancella mai niente nella cartella della musica, tranne togliere un album che lui stesso ha aggiunto e che tu hai scartato (e che finisce nel cestino).
+
+## Suggerimenti
+
+Jade-Server impara dai tuoi ascolti (quelli che l'app manda e i contatori di Jellyfin) e dai dati aperti di [MusicBrainz](https://musicbrainz.org) e [ListenBrainz](https://listenbrainz.org).
+
+- **Per te**: un mix al giorno, con brani che ami e che non senti da un paio di settimane, e brani di artisti vicini che conosci poco.
+- **Riscopri**: brani amati (cuore o tanti ascolti) che non senti da almeno tre mesi.
+- **Radio**: parte da un brano, un album o un artista e passa agli artisti più vicini.
+- Artisti vicini vuol dire: ascoltati insieme da altre persone (ListenBrainz), collegati su MusicBrainz (membri, collaborazioni) o con tag e generi in comune.
+- I brani saltati due volte non tornano, e dall'app puoi dire "Non mi interessa" a un brano, un album o un artista.
+
+**Privacy.** La cronologia d'ascolto non lascia mai il server. Ogni 6 ore Jade-Server legge la libreria da Jellyfin e chiede a MusicBrainz e ListenBrainz informazioni sugli artisti, mandando solo l'identificativo MusicBrainz dell'artista. Con `JADE_LISTENBRAINZ_ENABLED=false` non contatta nemmeno ListenBrainz.
+
+I collegamenti funzionano con i brani che hanno gli ID MusicBrainz nei tag (gli album arrivati da Jade-Server li hanno; per gli altri c'è [Picard](https://picard.musicbrainz.org)). Senza ID restano i generi di Jellyfin. `GET /api/v1/library/health` dice quanta parte della libreria è collegata.
 
 ## Uso responsabile
 

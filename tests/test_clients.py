@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 import httpx
 import pytest
 import respx
@@ -240,3 +242,96 @@ async def test_jellyfin_user_from_token():
     route.respond(401)
     with pytest.raises(InvalidCredentials):
         await client.user_from_token("tok123456")
+
+
+@respx.mock
+async def test_library_tracks_read_musicbrainz_ids_in_pages():
+    client = JellyfinClient("http://jf", "key")
+    client.LIBRARY_PAGE = 2
+    a1 = "11111111-1111-1111-1111-111111111111"
+    a2 = "22222222-2222-2222-2222-222222222222"
+    pages = [
+        {
+            "Items": [
+                {
+                    "Id": "t1",
+                    "Name": "Song",
+                    "AlbumId": "al1",
+                    "Album": "Album",
+                    "AlbumArtist": "Artist",
+                    "Artists": ["Artist", "Guest"],
+                    "RunTimeTicks": 2_000_000_000,
+                    "Genres": ["Rock"],
+                    "ProviderIds": {
+                        "MusicBrainzTrack": "AAAAAAAA-0000-0000-0000-000000000001",
+                        "MusicBrainzArtist": f"{a1}/{a2}",
+                        "MusicBrainzAlbumArtist": a1,
+                        "MusicBrainzReleaseGroup": "not-an-id",
+                    },
+                },
+                {"Id": "t2", "Name": "Plain"},
+            ]
+        },
+        {"Items": [{"Id": "t3", "Name": "Last"}]},
+    ]
+    route = respx.get("http://jf/Items").mock(side_effect=[httpx.Response(200, json=p) for p in pages])
+    got = [t async for page in client.library_tracks() for t in page]
+    assert [t.id for t in got] == ["t1", "t2", "t3"]
+    first = got[0]
+    assert first.duration_seconds == 200
+    assert first.recording_mbid == "aaaaaaaa-0000-0000-0000-000000000001"
+    assert first.artist_mbids == [a1, a2]
+    assert first.album_artist_mbids == [a1]
+    assert first.release_group_mbid is None
+    assert got[1].artist_mbids == [] and got[1].duration_seconds is None
+    assert route.calls[1].request.url.params["StartIndex"] == "2"
+
+
+@respx.mock
+async def test_user_track_data_merges_played_and_liked():
+    client = JellyfinClient("http://jf", "key")
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params["Filters"] == "IsPlayed":
+            items = [
+                {"Id": "t1", "UserData": {"PlayCount": 4, "LastPlayedDate": "2026-11-20T10:00:00.1234567Z"}},
+                {"Id": "t2", "UserData": {"PlayCount": 1, "IsFavorite": True, "LastPlayedDate": "0001-01-01T00:00:00"}},
+            ]
+        else:
+            items = [{"Id": "t2", "UserData": {"PlayCount": 1, "IsFavorite": True}}, {"Id": "t3", "UserData": {}}]
+        return httpx.Response(200, json={"Items": items})
+
+    respx.get("http://jf/Items").mock(side_effect=answer)
+    data = {d.track_id: d for d in await client.user_track_data("u1")}
+    assert set(data) == {"t1", "t2", "t3"}
+    assert data["t1"].play_count == 4
+    assert data["t1"].last_played_at == datetime(2026, 11, 20, 10, 0, 0, 123456)
+    assert data["t2"].is_favorite and data["t2"].last_played_at is None
+    assert data["t3"].play_count == 0
+
+
+@respx.mock
+async def test_artist_profile_keeps_tags_and_artist_links():
+    client = mb_client()
+    respx.get(f"{MB}/artist/a1").respond(
+        json={
+            "id": "a1",
+            "name": "Franco Battiato",
+            "tags": [{"name": "italian", "count": 5}, {"count": 1}],
+            "genres": [{"name": "art pop", "count": 3}],
+            "relations": [
+                {
+                    "type": "collaboration",
+                    "target-type": "artist",
+                    "direction": "forward",
+                    "artist": {"id": "a2", "name": "Alice"},
+                },
+                {"type": "wikidata", "target-type": "url", "url": {"resource": "x"}},
+            ],
+        }
+    )
+    profile = await client.artist_profile("a1")
+    assert profile["tags"] == [{"name": "italian", "count": 5}]
+    assert profile["genres"] == [{"name": "art pop", "count": 3}]
+    assert profile["relations"] == [{"type": "collaboration", "direction": "forward", "id": "a2", "name": "Alice"}]
+    assert respx.calls.last.request.url.params["inc"] == "tags+genres+artist-rels"

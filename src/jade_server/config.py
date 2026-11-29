@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     download_stall_hours: int = 6
     worker_interval_seconds: float = 3.0
 
+    # Library index for suggestions: how often it runs, and the pause between two artists asked to MusicBrainz.
+    library_interval_hours: float = 6.0
+    profile_pause_seconds: float = 2.0
+    # Similar artists from ListenBrainz (only artist ids are sent). Off: suggestions use MusicBrainz alone.
+    listenbrainz_enabled: bool = True
+    listenbrainz_url: str = "https://api.listenbrainz.org"
+
     @property
     def preferred_formats(self) -> list[str]:
         return [f.strip().lower() for f in self.preferred_formats_raw.split(",") if f.strip()]
