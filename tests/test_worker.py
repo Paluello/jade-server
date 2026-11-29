@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import shutil
+
 import mutagen
 import pytest
 
-from tests.conftest import RG_ID, folder_response, place_download
+from tests.conftest import FIXTURES, RG_ID, folder_response, place_download
 
 FOLDER = "@@bob\\Music\\Sigur Ros\\Agaetis byrjun"
 
@@ -291,3 +293,37 @@ async def test_mp3_album_is_tagged(ctx, ext):
     assert str(tags["TIT2"]) == "Svefn-g-englar"
     assert str(tags["TXXX:MusicBrainz Release Group Id"]) == RG_ID
     assert "APIC:Cover" in tags
+
+
+def place_import(import_dir, folder: str = "Sigur Ros - Agaetis byrjun", count: int = 2) -> None:
+    target = import_dir / folder
+    target.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        shutil.copyfile(FIXTURES / "track.flac", target / f"0{i + 1} - Song {i + 1}.flac")
+
+
+async def test_import_folder_is_used_first_and_emptied(ctx, tmp_path):
+    import_dir = tmp_path / "import"
+    place_import(import_dir)
+    ctx.app.state.services.settings.import_dir = import_dir
+    ctx.slskd.next_responses = [folder_response("bob", FOLDER)]
+    headers = await ctx.login()
+    request_id = await new_request(ctx, headers)
+
+    data = await run_until(ctx, request_id, headers, "awaiting_approval")
+    assert data["source"]["source"] == "import"
+    assert data["source"]["sourceName"] == "Cartella di importazione"
+    assert ctx.slskd.searches == {}  # Soulseek was never asked
+    assert ctx.slskd.enqueued == []
+    assert not any(import_dir.rglob("*.flac"))
+    assert (ctx.dirs["music"] / "Sigur Rós" / "Ágætis byrjun_ Test (1999)").exists()
+
+
+async def test_soulseek_turned_off_never_searches(ctx):
+    ctx.app.state.services.settings.slskd_enabled = False
+    ctx.slskd.next_responses = [folder_response("bob", FOLDER)]
+    headers = await ctx.login()
+    request_id = await new_request(ctx, headers)
+    data = await run_until(ctx, request_id, headers, "failed")
+    assert data["errorCode"] == "no_results"
+    assert ctx.slskd.searches == {}

@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     music_dir: Path
     data_dir: Path = Path("/data")
 
+    # Sources, tried in this order. The import folder is a place where you drop albums you
+    # already own (bought, ripped); Soulseek goes through slskd and can be turned off.
+    import_dir: Path | None = None
+    slskd_enabled: bool = True
     slskd_url: str = "http://slskd:5030"
     slskd_api_key: str = ""
     slskd_downloads_dir: Path = Path("/downloads")
@@ -40,6 +44,10 @@ class Settings(BaseSettings):
     @property
     def preferred_formats(self) -> list[str]:
         return [f.strip().lower() for f in self.preferred_formats_raw.split(",") if f.strip()]
+
+    @property
+    def import_enabled(self) -> bool:
+        return self.import_dir is not None
 
     @property
     def database_path(self) -> Path:

@@ -135,3 +135,16 @@ async def test_login_with_the_apps_jellyfin_session(ctx):
     assert response.json()["user"]["name"] == "Mattia"
     bad = await ctx.client.post("/api/v1/auth/jellyfin", json={"token": "not-a-real-token"})
     assert bad.status_code == 401
+
+
+async def test_health_lists_sources(ctx, tmp_path):
+    body = (await ctx.client.get("/api/v1/health")).json()
+    assert body["slskd"] == "ok"
+    assert body["sources"] == [{"id": "soulseek", "name": "Soulseek", "ok": True}]
+
+    settings = ctx.app.state.services.settings
+    settings.import_dir = tmp_path
+    settings.slskd_enabled = False
+    body = (await ctx.client.get("/api/v1/health")).json()
+    assert body["slskd"] == "disabled"
+    assert body["sources"] == [{"id": "import", "name": "Cartella di importazione", "ok": True}]

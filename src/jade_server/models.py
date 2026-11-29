@@ -34,10 +34,19 @@ class RequestState:
 
     # States the worker moves forward on its own.
     WORKING = (QUEUED, SEARCHING, DOWNLOADING, VERIFYING, IMPORTING, REFRESHING)
-    # States that hold a slot (a search or a download on slskd).
+    # States that hold a slot (a search or a download).
     BUSY = (SEARCHING, DOWNLOADING, VERIFYING, IMPORTING, REFRESHING)
     # A new request for the same album is not needed while one of these exists.
     ALIVE = (*WORKING, NEEDS_PICK, AWAITING_APPROVAL, APPROVED)
+
+
+class Source:
+    """Where a copy comes from. Shown to the app with a human name."""
+
+    IMPORT = "import"
+    SOULSEEK = "soulseek"
+
+    NAMES = {IMPORT: "Cartella di importazione", SOULSEEK: "Soulseek"}
 
 
 class CandidateStatus:
@@ -106,6 +115,8 @@ class Candidate(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="CASCADE"), index=True)
+    source: Mapped[str] = mapped_column(String, default=Source.SOULSEEK, server_default=Source.SOULSEEK)
+    # The Soulseek user sharing the copy; empty for the import folder.
     username: Mapped[str] = mapped_column(String)
     folder: Mapped[str] = mapped_column(String)
     # [{"filename", "size", "length", "bitRate", "extension"}], in play order.

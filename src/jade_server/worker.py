@@ -19,6 +19,7 @@ from pathlib import Path
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from jade_server import import_folder
 from jade_server.clients.jellyfin import JellyfinClient, JellyfinError
 from jade_server.clients.musicbrainz import MusicBrainzClient
 from jade_server.clients.slskd import SlskdClient, SlskdError
@@ -34,7 +35,7 @@ from jade_server.importer import (
     remove_sources,
     verify,
 )
-from jade_server.models import Candidate, CandidateStatus, Request, RequestState, utcnow
+from jade_server.models import Candidate, CandidateStatus, Request, RequestState, Source, utcnow
 from jade_server.scoring import score_responses
 from jade_server.serialize import request_json
 
@@ -170,7 +171,7 @@ class Worker:
         r.download_enqueued = False
         r.local_files = None
         r.state = RequestState.DOWNLOADING
-        r.step_detail = "queued_on_soulseek"
+        r.step_detail = "queued_download"
         r.progress = 0.0
         r.last_progress_at = self._now()
         r.attempts += 1
@@ -193,7 +194,7 @@ class Worker:
         r.finished_at = None
         r.attempts = 0
         r.refresh_attempts = 0
-        r.step_detail = "searching_soulseek"
+        r.step_detail = "searching"
 
     async def _candidate_failed(self, r: Request, candidate: Candidate, code: str, message: str) -> None:
         candidate.status = CandidateStatus.FAILED
@@ -211,6 +212,8 @@ class Worker:
             self._fail(r, code, message)
 
     async def _cancel_transfers(self, candidate: Candidate) -> None:
+        if candidate.source != Source.SOULSEEK:
+            return
         try:
             wanted = {f["filename"] for f in candidate.files}
             for transfer in await self.s.slskd.downloads(candidate.username):
@@ -224,29 +227,15 @@ class Worker:
     async def step_queued(self, session: AsyncSession, r: Request) -> None:
         self._reset_search(r)
 
-    async def step_searching(self, session: AsyncSession, r: Request) -> None:
+    def _scored(self, r: Request, source: str, responses: list) -> list[Candidate]:
         settings = self.s.settings
-        if not r.slskd_search_id:
-            r.slskd_search_id = await self.s.slskd.start_search(search_text(r.artist, r.title))
-            r.search_started_at = self._now()
-            r.step_detail = "searching_soulseek"
-            return
-        state = await self.s.slskd.search_state(r.slskd_search_id)
-        timed_out = self._now() - (r.search_started_at or self._now()) > timedelta(
-            seconds=settings.search_timeout_seconds
-        )
-        if not state.get("isComplete") and not timed_out:
-            return
-        responses = await self.s.slskd.search_responses(r.slskd_search_id)
-        await self.s.slskd.delete_search(r.slskd_search_id)
-        r.slskd_search_id = None
-
-        exclude = {(c.username, c.folder) for c in r.candidates if c.status != CandidateStatus.NEW}
-        for stale in [c for c in r.candidates if c.status == CandidateStatus.NEW]:
-            r.candidates.remove(stale)
+        exclude = {
+            (c.username, c.folder) for c in r.candidates if c.source == source and c.status != CandidateStatus.NEW
+        }
         scored = score_responses(responses, r.tracks, settings.preferred_formats, r.title, exclude)
-        new = [
+        return [
             Candidate(
+                source=source,
                 username=s.username,
                 folder=s.folder,
                 files=s.files,
@@ -257,6 +246,18 @@ class Worker:
             )
             for s in scored
         ]
+
+    async def _local_candidates(self, r: Request) -> list[Candidate]:
+        import_dir = self.s.settings.import_dir
+        if import_dir is None:
+            return []
+        responses = await asyncio.to_thread(import_folder.scan, import_dir)
+        return self._scored(r, Source.IMPORT, responses)
+
+    async def _finish_search(self, session: AsyncSession, r: Request, new: list[Candidate]) -> None:
+        for stale in [c for c in r.candidates if c.status == CandidateStatus.NEW]:
+            r.candidates.remove(stale)
+        new.sort(key=lambda c: (c.auto_ok, c.source == Source.IMPORT, c.score), reverse=True)
         r.candidates.extend(new)
         await session.flush()  # gives the candidates their ids
 
@@ -267,12 +268,42 @@ class Worker:
             r.state = RequestState.NEEDS_PICK
             r.step_detail = None
         else:
-            self._fail(r, "no_results", "No copy of this album was found on Soulseek")
+            self._fail(r, "no_results", "No copy of this album was found in the sources")
+
+    async def step_searching(self, session: AsyncSession, r: Request) -> None:
+        settings = self.s.settings
+        if not r.slskd_search_id:
+            # The import folder first: what you already own wins over any download.
+            local = await self._local_candidates(r)
+            if any(c.auto_ok for c in local) or not settings.slskd_enabled:
+                await self._finish_search(session, r, local)
+                return
+            r.slskd_search_id = await self.s.slskd.start_search(search_text(r.artist, r.title))
+            r.search_started_at = self._now()
+            r.step_detail = "searching"
+            return
+        state = await self.s.slskd.search_state(r.slskd_search_id)
+        timed_out = self._now() - (r.search_started_at or self._now()) > timedelta(
+            seconds=settings.search_timeout_seconds
+        )
+        if not state.get("isComplete") and not timed_out:
+            return
+        responses = await self.s.slskd.search_responses(r.slskd_search_id)
+        await self.s.slskd.delete_search(r.slskd_search_id)
+        r.slskd_search_id = None
+        local = await self._local_candidates(r)
+        await self._finish_search(session, r, local + self._scored(r, Source.SOULSEEK, responses))
 
     async def step_downloading(self, session: AsyncSession, r: Request) -> None:
         candidate = self._chosen(r)
         if candidate is None:
             self._reset_search(r)
+            return
+        if candidate.source == Source.IMPORT:
+            # Already on this machine: nothing to download.
+            r.state = RequestState.VERIFYING
+            r.step_detail = "verifying"
+            r.progress = 1.0
             return
         if not r.download_enqueued:
             await self.s.slskd.enqueue(candidate.username, candidate.files)
@@ -284,7 +315,7 @@ class Worker:
         transfers = {t.get("filename"): t for t in await self.s.slskd.downloads(candidate.username)}
         states = [str(transfers.get(name, {}).get("state", "")) for name in wanted]
         if any(any(word in s for word in FAILED_TRANSFER) for s in states):
-            await self._candidate_failed(r, candidate, "download_failed", "The download from Soulseek failed")
+            await self._candidate_failed(r, candidate, "download_failed", "The download failed")
             return
         progress = sum(float(transfers.get(name, {}).get("percentComplete") or 0) for name in wanted)
         progress = round(progress / (100 * len(wanted)), 3) if wanted else 0.0
@@ -307,11 +338,13 @@ class Worker:
         if candidate is None:
             self._reset_search(r)
             return
-        paths = await asyncio.to_thread(locate_files, self.s.settings.slskd_downloads_dir, candidate.files)
+        settings = self.s.settings
+        if candidate.source == Source.IMPORT and settings.import_dir is not None:
+            paths = await asyncio.to_thread(import_folder.locate, settings.import_dir, candidate.files)
+        else:
+            paths = await asyncio.to_thread(locate_files, settings.slskd_downloads_dir, candidate.files)
         if paths is None:
-            await self._candidate_failed(
-                r, candidate, "verification_failed", "Downloaded files not found in the downloads folder"
-            )
+            await self._candidate_failed(r, candidate, "verification_failed", "The files of this copy are not there")
             return
         try:
             checks = await asyncio.to_thread(verify, paths, r.tracks)
@@ -359,7 +392,12 @@ class Worker:
             r.library_path = None
             self._fail(r, "import_failed", f"A downloaded file disappeared: {error}")
             return
-        await asyncio.to_thread(remove_sources, paths, settings.slskd_downloads_dir)
+        chosen = self._chosen(r)
+        if chosen is not None and chosen.source == Source.IMPORT and settings.import_dir is not None:
+            source_root = settings.import_dir
+        else:
+            source_root = settings.slskd_downloads_dir
+        await asyncio.to_thread(remove_sources, paths, source_root)
         r.checks = {**(r.checks or {}), "tagged": True, "cover": cover is not None}
         r.state = RequestState.REFRESHING
         r.step_detail = "refreshing_jellyfin"

@@ -13,12 +13,15 @@ services:
     env_file: .env
     environment:
       JADE_SLSKD_URL: http://slskd:5030
+      JADE_IMPORT_DIR: /import
     ports:
       - "8484:8484"
     volumes:
       - ./data/jade:/data
       - ${MUSIC_DIR}:/music
       - ./data/slskd/downloads:/downloads
+      # Albums you already own (bought, ripped): Jade-Server looks here before anything else.
+      - ${IMPORT_DIR:-./data/import}:/import
     depends_on:
       - slskd
 
@@ -34,7 +37,9 @@ services:
       SLSKD_SLSK_USERNAME: ${SOULSEEK_USERNAME}
       SLSKD_SLSK_PASSWORD: ${SOULSEEK_PASSWORD}
       SLSKD_DOWNLOADS_DIR: /downloads
-      SLSKD_SHARED_DIR: /music
+      # Shares SHARE_DIR, an empty folder by default: nothing is shared unless you choose.
+      # Share only files you have the right to share (see "Uso responsabile" in the README).
+      SLSKD_SHARED_DIR: /shared
       SLSKD_API_KEY: ${JADE_SLSKD_API_KEY}
       SLSKD_NO_AUTH: "false"
       SLSKD_USERNAME: ${SLSKD_WEB_USERNAME:-slskd}
@@ -45,4 +50,4 @@ services:
     volumes:
       - ./data/slskd:/app
       - ./data/slskd/downloads:/downloads
-      - ${MUSIC_DIR}:/music:ro
+      - ${SHARE_DIR:-./data/shared}:/shared:ro
