@@ -29,6 +29,8 @@ services:
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       SLSKD_REMOTE_CONFIGURATION: "true"
+      # Listen on IPv4 too: on some NAS (UGREEN) "[::]" alone refuses IPv4 connections.
+      SLSKD_HTTP_IP_ADDRESS: 0.0.0.0
       SLSKD_SLSK_USERNAME: ${SOULSEEK_USERNAME}
       SLSKD_SLSK_PASSWORD: ${SOULSEEK_PASSWORD}
       SLSKD_DOWNLOADS_DIR: /downloads
