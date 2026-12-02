@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 from functools import cached_property
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -37,6 +38,9 @@ class Settings(BaseSettings):
     max_active_requests: int = 2
     max_candidates_per_request: int = 3
     trash_days: int = 30
+    # Album artist and folder: "main" = the main artist, spelled as the library already has them
+    # ("Giorgio Canali" for "Giorgio Canali & Rossofuoco"); "credit" = the full MusicBrainz credit.
+    album_artist: Literal["main", "credit"] = "main"
     search_timeout_seconds: int = 90
     download_stall_hours: int = 6
     worker_interval_seconds: float = 3.0

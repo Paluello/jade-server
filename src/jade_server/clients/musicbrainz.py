@@ -289,6 +289,8 @@ class MusicBrainzClient:
             "title": data.get("title", ""),
             "artist": _artist_credit(credits),
             "artistId": (credits or [{}])[0].get("artist", {}).get("id"),
+            # The first credited artist, by their own name: "Giorgio Canali" in "Giorgio Canali & Rossofuoco".
+            "mainArtist": (credits or [{}])[0].get("artist", {}).get("name") or _artist_credit(credits),
             "year": _year(rg.get("first-release-date")) or _year(data.get("date")),
             "releaseGroupId": rg.get("id"),
             "tracks": _tracks(data),

@@ -88,6 +88,7 @@ async def create_request(
         release_id=release["id"],
         artist=release["artist"],
         artist_id=release["artistId"],
+        album_artist=release.get("mainArtist") or release["artist"],
         title=release["title"],
         year=release["year"],
         track_count=len(release["tracks"]),
