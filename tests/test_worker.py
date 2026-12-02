@@ -329,37 +329,3 @@ async def test_soulseek_turned_off_never_searches(ctx):
     data = await run_until(ctx, request_id, headers, "failed")
     assert data["errorCode"] == "no_results"
     assert ctx.slskd.searches == {}
-
-
-async def import_with_credit(ctx, credit: str, main: str) -> tuple[int, dict]:
-    headers = await ctx.login()
-    ctx.musicbrainz.release_data["artist"] = credit
-    ctx.musicbrainz.release_data["mainArtist"] = main
-    ctx.slskd.next_responses = [folder_response("bob", FOLDER)]
-    request_id = await new_request(ctx, headers)
-    await run_until(ctx, request_id, headers, "downloading")
-    await ctx.tick()
-    place_download(ctx.dirs["downloads"], FOLDER)
-    ctx.slskd.finish("bob")
-    return request_id, await run_until(ctx, request_id, headers, "awaiting_approval")
-
-
-async def test_album_artist_is_the_main_artist_and_songs_keep_the_credit(ctx):
-    await import_with_credit(ctx, "Sigur Rós & Amiina", "Sigur Rós")
-    album = ctx.dirs["music"] / "Sigur Rós" / "Ágætis byrjun_ Test (1999)"
-    tags = mutagen.File(album / "01 - Svefn-g-englar.flac")
-    assert tags["ALBUMARTIST"] == ["Sigur Rós"]
-    assert tags["ARTIST"] == ["Sigur Rós & Amiina"]
-
-
-async def test_album_artist_follows_the_library_spelling(ctx):
-    """A band credited as one artist ("Giorgio Canali & Rossofuoco") goes with the artist already there."""
-    (ctx.dirs["music"] / "Sigur Ros").mkdir()
-    await import_with_credit(ctx, "Sigur Rós & Amiina", "Sigur Rós & Amiina")
-    assert (ctx.dirs["music"] / "Sigur Ros" / "Ágætis byrjun_ Test (1999)").is_dir()
-
-
-async def test_credit_mode_keeps_the_full_credit(ctx):
-    ctx.app.state.services.settings.album_artist = "credit"
-    await import_with_credit(ctx, "Sigur Rós & Amiina", "Sigur Rós")
-    assert (ctx.dirs["music"] / "Sigur Rós & Amiina" / "Ágætis byrjun_ Test (1999)").is_dir()

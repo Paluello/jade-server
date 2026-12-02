@@ -100,8 +100,6 @@ class Request(Base):
     trash_path: Mapped[str | None] = mapped_column(String, nullable=True)
     reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     # True when the person asked for it even though the library already has this album.
-    # The main artist (first in the MusicBrainz credit), for the album artist tag and the folder.
-    album_artist: Mapped[str | None] = mapped_column(String, nullable=True)
     allow_duplicate: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
     created_at: Mapped[datetime] = mapped_column(default=utcnow)

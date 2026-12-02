@@ -371,28 +371,8 @@ class Worker:
         r.state = RequestState.IMPORTING
         r.step_detail = "importing"
 
-    def _album_artist(self, r: Request) -> str | None:
-        """The main artist, with the spelling of an artist folder already in the library if there is one."""
-        if self.s.settings.album_artist != "main":
-            return None
-        from jade_server.matching import artist_key, same_artist
-
-        main = r.album_artist or r.artist
-        wanted = artist_key(main)
-        try:
-            existing = [
-                d.name
-                for d in self.s.settings.music_dir.iterdir()
-                if d.is_dir() and not d.name.startswith(".") and same_artist(artist_key(d.name), wanted)
-            ]
-        except OSError:
-            existing = []
-        # The shortest is the artist without guests: "Giorgio Canali" before "Giorgio Canali & Rossofuoco".
-        return min(existing, key=lambda name: (len(artist_key(name)), name)) if existing else main
-
     def _album_info(self, r: Request) -> AlbumInfo:
         return AlbumInfo(
-            album_artist=self._album_artist(r),
             artist=r.artist,
             artist_id=r.artist_id,
             title=r.title,

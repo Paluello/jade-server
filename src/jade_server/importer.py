@@ -33,12 +33,6 @@ class AlbumInfo:
     release_id: str
     release_group_id: str
     tracks: list[dict[str, Any]]
-    # Album artist tag and folder; the full credit (`artist`) stays on the songs.
-    album_artist: str | None = None
-
-    @property
-    def folder_artist(self) -> str:
-        return self.album_artist or self.artist
 
 
 def locate_files(downloads_dir: Path, remote_files: list[dict[str, Any]]) -> list[Path] | None:
@@ -86,7 +80,7 @@ def _vorbis_tags(info: AlbumInfo, track: dict[str, Any], disc_count: int) -> dic
         "TITLE": track["title"],
         "ARTIST": track.get("artist") or info.artist,
         "ALBUM": info.title,
-        "ALBUMARTIST": info.folder_artist,
+        "ALBUMARTIST": info.artist,
         "TRACKNUMBER": str(track["position"]),
         "TRACKTOTAL": str(sum(1 for t in info.tracks if t["disc"] == track["disc"])),
         "DISCNUMBER": str(track["disc"]),
@@ -127,7 +121,7 @@ def write_tags(path: Path, info: AlbumInfo, track: dict[str, Any], disc_count: i
         tags.add(TIT2(encoding=3, text=track["title"]))
         tags.add(TPE1(encoding=3, text=track.get("artist") or info.artist))
         tags.add(TALB(encoding=3, text=info.title))
-        tags.add(TPE2(encoding=3, text=info.folder_artist))
+        tags.add(TPE2(encoding=3, text=info.artist))
         tags.add(TRCK(encoding=3, text=str(track["position"])))
         tags.add(TPOS(encoding=3, text=f"{track['disc']}/{disc_count}"))
         if info.year:
@@ -152,7 +146,7 @@ def write_tags(path: Path, info: AlbumInfo, track: dict[str, Any], disc_count: i
             "title": track["title"],
             "artist": track.get("artist") or info.artist,
             "album": info.title,
-            "albumartist": info.folder_artist,
+            "albumartist": info.artist,
             "tracknumber": str(track["position"]),
             "discnumber": str(track["disc"]),
             "musicbrainz_albumid": info.release_id,
@@ -168,7 +162,7 @@ def write_tags(path: Path, info: AlbumInfo, track: dict[str, Any], disc_count: i
 
 
 def destination_for(info: AlbumInfo, music_dir: Path) -> Path:
-    return music_dir / album_dir(info.folder_artist, info.title, info.year)
+    return music_dir / album_dir(info.artist, info.title, info.year)
 
 
 def import_album(
@@ -186,7 +180,7 @@ def import_album(
     exists because this same request moved it there, that counts as done. An album folder that
     already exists for any other reason is never overwritten.
     """
-    relative = album_dir(info.folder_artist, info.title, info.year)
+    relative = album_dir(info.artist, info.title, info.year)
     destination = music_dir / relative
     if destination.exists():
         if previous_destination and Path(previous_destination) == destination:

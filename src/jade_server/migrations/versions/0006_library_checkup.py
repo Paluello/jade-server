@@ -19,12 +19,10 @@ def upgrade() -> None:
         batch.add_column(sa.Column("path", sa.String(), nullable=True))
     with op.batch_alter_table("requests") as batch:
         batch.add_column(sa.Column("allow_duplicate", sa.Boolean(), nullable=False, server_default="0"))
-        batch.add_column(sa.Column("album_artist", sa.String(), nullable=True))
 
 
 def downgrade() -> None:
     with op.batch_alter_table("requests") as batch:
-        batch.drop_column("album_artist")
         batch.drop_column("allow_duplicate")
     with op.batch_alter_table("library_tracks") as batch:
         batch.drop_column("path")
