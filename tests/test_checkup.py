@@ -338,3 +338,31 @@ async def test_tagged_copies_with_different_names_are_one_album(ctx):
     report = (await ctx.client.get("/api/v1/library/checkup", headers=headers)).json()
     assert len(report["duplicates"]) == 1
     assert report["duplicates"][0]["reason"] == "musicbrainz"
+
+
+def test_spaces_and_guests_dont_hide_an_album():
+    from jade_server.matching import LibraryEntry, match, same_artist
+
+    assert album_key("Giorgiocanali & Rossofuoco") == album_key("Giorgio Canali & Rossofuoco")
+    assert same_artist(artist_key("Giorgio Canali"), artist_key("Giorgio Canali & Rossofuoco"))
+    assert not same_artist(artist_key("Mina"), artist_key("Minaeff"))
+    library = [LibraryEntry("a1", "Rojo", "Giorgio Canali", None)]
+    assert match(library, "rg-rojo", "Giorgio Canali & Rossofuoco", "Rojo") is not None
+    assert match(library, "rg-x", "Giorgio Canali & Rossofuoco", "Venti") is None
+
+
+async def test_checkup_groups_an_artist_with_and_without_guests(ctx):
+    headers = await ctx.login()
+    make_album(ctx, "Giorgio Canali/Rojo", 1)
+    make_album(ctx, "Giorgio Canali & Rossofuoco/Rojo (2011)", 1)
+    await index(
+        ctx,
+        [
+            song(1, "Rojo", "Giorgio Canali", f"{JF}/Giorgio Canali/Rojo", album_id="c1"),
+            song(
+                1, "Rojo", "Giorgio Canali & Rossofuoco", f"{JF}/Giorgio Canali & Rossofuoco/Rojo (2011)", album_id="c2"
+            ),
+        ],
+    )
+    report = (await ctx.client.get("/api/v1/library/checkup", headers=headers)).json()
+    assert len(report["duplicates"]) == 1

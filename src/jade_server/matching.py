@@ -43,8 +43,21 @@ def normal(text: str | None) -> str:
 
 
 def artist_key(name: str | None) -> str:
+    """Without "The" and without spaces: "Giorgiocanali" and "Giorgio Canali" are the same."""
     key = normal(name)
-    return key[4:] if key.startswith("the ") else key
+    key = key[4:] if key.startswith("the ") else key
+    return key.replace(" ", "")
+
+
+JOINERS = ("and", "feat", "with", "con")
+
+
+def same_artist(a: str, b: str) -> bool:
+    """Same key, or one is the other plus guests: "Giorgio Canali" and "Giorgio Canali & Rossofuoco"."""
+    if a == b:
+        return True
+    short, long = sorted((a, b), key=len)
+    return bool(short) and long.startswith(short) and long[len(short) :].startswith(JOINERS)
 
 
 def album_key(title: str | None) -> str:
@@ -57,8 +70,8 @@ def album_key(title: str | None) -> str:
         if sep and EDITION_WORDS.search(tail):
             text = head
             break
-    key = normal(text)
-    return key or normal(title)
+    key = normal(text) or normal(title)
+    return key.replace(" ", "")
 
 
 @dataclass(frozen=True)
@@ -103,23 +116,32 @@ class Lookup:
 
     def __init__(self, entries: list[LibraryEntry], how_name: str = "name") -> None:
         self.by_id: dict[str, LibraryEntry] = {}
-        self.by_name: dict[tuple[str, str], list[LibraryEntry]] = {}
+        self.by_title: dict[str, list[tuple[str, LibraryEntry]]] = {}
         self.how_name = how_name
         for e in entries:
             if e.release_group_id:
                 self.by_id.setdefault(e.release_group_id.lower(), e)
-            self.by_name.setdefault((artist_key(e.artist), album_key(e.name)), []).append(e)
+            self.by_title.setdefault(album_key(e.name), []).append((artist_key(e.artist), e))
 
     def find(self, release_group_id: str | None, artist: str, title: str) -> OwnedAlbum | None:
         wanted = (release_group_id or "").lower()
         e = self.by_id.get(wanted) if wanted else None
         if e:
             return OwnedAlbum(e.name, e.artist, "musicbrainz", e.album_id)
-        if not album_key(title):
+        key = album_key(title)
+        if not key:
             return None
-        for e in self.by_name.get((artist_key(artist), album_key(title)), []):
-            if not wanted or not e.release_group_id:
-                return OwnedAlbum(e.name, e.artist, self.how_name, e.album_id)
+        wanted_artist = artist_key(artist)
+        candidates = [
+            (artist_key_, e)
+            for artist_key_, e in self.by_title.get(key, [])
+            if same_artist(artist_key_, wanted_artist) and (not wanted or not e.release_group_id)
+        ]
+        # The exact artist first, then the same artist with guests.
+        candidates.sort(key=lambda pair: pair[0] != wanted_artist)
+        if candidates:
+            e = candidates[0][1]
+            return OwnedAlbum(e.name, e.artist, self.how_name, e.album_id)
         return None
 
 
@@ -135,7 +157,7 @@ def match_folder(music_dir: Path, artist: str, title: str) -> OwnedAlbum | None:
     except OSError:
         return None
     for artist_dir in artists:
-        if artist_key(artist_dir.name) != wanted_artist and artist_dir.name != clean(artist or ""):
+        if not same_artist(artist_key(artist_dir.name), wanted_artist) and artist_dir.name != clean(artist or ""):
             continue
         try:
             for album_dir in artist_dir.iterdir():

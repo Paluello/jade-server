@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jade_server.config import Settings
-from jade_server.matching import album_key, artist_key
+from jade_server.matching import album_key, artist_key, same_artist
 from jade_server.models import LibraryTrackRow, Request, RequestState
 
 DISC_FOLDER = re.compile(r"^(disc|disk|cd)\s*\d+\b", re.IGNORECASE)
@@ -108,7 +108,11 @@ def _group(copies: list[Copy]) -> list[list[Copy]]:
     shared by several tagged albums are left alone, since we can't tell which one they are."""
     by_name: dict[tuple[str, str], list[Copy]] = {}
     for c in copies:
-        by_name.setdefault((artist_key(c.artist), album_key(c.name) or c.name), []).append(c)
+        title = album_key(c.name) or c.name
+        artist = artist_key(c.artist)
+        # "Giorgio Canali" and "Giorgio Canali & Rossofuoco" with the same title: one bucket.
+        bucket = next((k for k in by_name if k[1] == title and same_artist(k[0], artist)), (artist, title))
+        by_name.setdefault(bucket, []).append(c)
     groups: list[list[Copy]] = []
     used: set[int] = set()
     for same_name in by_name.values():
