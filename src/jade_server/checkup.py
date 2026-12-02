@@ -66,6 +66,13 @@ class PathMapper:
                 return candidate
         return None
 
+    def gone(self, jellyfin_path: str) -> bool:
+        """Inside the music folder, but not on disk any more: moved or deleted since the last index."""
+        parts = PurePosixPath(jellyfin_path).parts
+        if self.prefix is None or parts[: len(self.prefix)] != self.prefix:
+            return False
+        return not self.music_dir.joinpath(*parts[len(self.prefix) :]).exists()
+
 
 @dataclass
 class Copy:
@@ -166,7 +173,9 @@ async def build(session: AsyncSession, settings: Settings, now: datetime) -> dic
         if not album:
             continue
         folder = album_folder(PurePosixPath(path)) if path else None
-        key = (str(folder) if folder else None, album_id)
+        # One folder is one copy, even when Jellyfin splits it into two albums (songs with different
+        # album artist tags): that is a tagging problem, not a duplicate.
+        key = (str(folder), None) if folder else (None, album_id)
         c = copies.get(key)
         if c is None:
             c = copies[key] = Copy(folder=folder, album_id=album_id, name=album, artist=album_artist or "")
@@ -177,17 +186,23 @@ async def build(session: AsyncSession, settings: Settings, now: datetime) -> dic
     requests = list(await session.scalars(select(Request).where(Request.library_path.is_not(None))))
     by_library_path = {r.library_path: r for r in requests}
 
+    # Where each copy is on our disk. Copies whose folder is gone (moved to the trash, deleted) since the
+    # last index are left out, so a fixed duplicate disappears at once instead of at the next index.
+    present = []
+    for c in copies.values():
+        if c.folder:
+            local = mapper.local(str(c.folder))
+            c.local = local if local and local != music_dir and local.is_dir() else None
+        present.append(c)
+    present = [c for c in present if c.local or not (c.folder and mapper.gone(str(c.folder)))]
+
     duplicates = []
-    for group in _group(list(copies.values())):
+    for group in _group(present):
         for c in group:
-            c.local = mapper.local(str(c.folder)) if c.folder else None
-            if c.local and c.local != music_dir and c.local.is_dir():
+            if c.local:
                 c.size, c.formats = _scan(c.local)
                 c.request = by_library_path.get(str(c.local))
-            else:
-                c.local = None
         ordered = _keep_first(group)
-        folders = Counter(c.local for c in ordered if c.local)
         duplicates.append(
             {
                 "artist": ordered[0].artist,
@@ -209,8 +224,7 @@ async def build(session: AsyncSession, settings: Settings, now: datetime) -> dic
                         }
                         if c.request
                         else None,
-                        # Two Jellyfin albums in one folder can't be told apart on disk: hands off.
-                        "canMove": bool(c.local) and folders[c.local] == 1,
+                        "canMove": bool(c.local),
                     }
                     for i, c in enumerate(ordered)
                 ],
