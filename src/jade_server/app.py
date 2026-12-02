@@ -61,6 +61,9 @@ def create_app(
         try:
             yield
         finally:
+            task = getattr(app.state, "index_task", None)
+            if task and not task.done():
+                task.cancel()
             await worker.stop()
             await indexer.stop()
             await engine.dispose()

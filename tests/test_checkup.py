@@ -366,3 +366,31 @@ async def test_checkup_groups_an_artist_with_and_without_guests(ctx):
     )
     report = (await ctx.client.get("/api/v1/library/checkup", headers=headers)).json()
     assert len(report["duplicates"]) == 1
+
+
+async def test_one_folder_split_by_jellyfin_is_not_a_duplicate(ctx):
+    """Songs with different album artist tags in one folder: Jellyfin makes two albums, the disk has one."""
+    headers = await ctx.login()
+    make_album(ctx, "Dutch Nazari/Guarda le luci", 2)
+    folder = f"{JF}/Dutch Nazari/Guarda le luci"
+    await index(
+        ctx,
+        [
+            song(1, "Guarda le luci", "Dutch Nazari", folder, album_id="d1"),
+            song(2, "Guarda le luci", "Dutch Nazari feat. Someone", folder, album_id="d2"),
+        ],
+    )
+    report = (await ctx.client.get("/api/v1/library/checkup", headers=headers)).json()
+    assert report["duplicates"] == []
+
+
+async def test_a_moved_copy_disappears_at_once(ctx):
+    headers = await ctx.login()
+    await two_copies(ctx)
+    loser = "Sigur Ros/Takk... [Deluxe]"
+    await ctx.client.post(
+        "/api/v1/library/checkup/move-to-trash", json={"folders": [loser], "confirm": True}, headers=headers
+    )
+    # The index still lists the moved folder (Jellyfin hasn't rescanned yet), but the checkup is clean.
+    report = (await ctx.client.get("/api/v1/library/checkup", headers=headers)).json()
+    assert report["duplicates"] == []

@@ -77,6 +77,9 @@ async def index_now(request: Request, user: UserDep) -> dict:
 # ----- checkup -----
 
 
+AFTER_CHANGE_SECONDS = 120
+
+
 class MoveBody(BaseModel):
     folders: list[str] = Field(min_length=1, max_length=200)
     # The app shows what will move and asks first; this says it did.
@@ -101,8 +104,14 @@ async def _after_change(request: Request) -> None:
     except JellyfinError:
         pass
     indexer = _indexer(request)
-    if not indexer.running:
-        request.app.state.index_task = asyncio.create_task(indexer.run_once())
+
+    async def later() -> None:
+        # Jellyfin needs a moment to rescan before the index can see the change.
+        await indexer.sleep(AFTER_CHANGE_SECONDS)
+        if not indexer.running:
+            await indexer.run_once()
+
+    request.app.state.index_task = asyncio.create_task(later())
 
 
 @router.get("/library/checkup")
