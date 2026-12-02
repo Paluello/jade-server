@@ -101,30 +101,43 @@ def _scan(folder: Path) -> tuple[int, Counter]:
 
 
 def _group(copies: list[Copy]) -> list[list[Copy]]:
-    """Copies that are the same album: same MusicBrainz release group, or same loose artist and title."""
-    parent = list(range(len(copies)))
+    """Copies that are the same album: same MusicBrainz release group, or same loose artist and title.
 
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    seen: dict[tuple, int] = {}
-    for i, c in enumerate(copies):
-        keys = [("rg", rg) for rg in c.release_groups]
-        title = album_key(c.name)
-        if title:
-            keys.append(("name", artist_key(c.artist), title))
-        for key in keys:
-            if key in seen:
-                parent[find(i)] = find(seen[key])
+    Same name but different release groups are different albums (four "Paolo Conte" by Paolo Conte), so
+    a name joins copies only when at most one release group is among them; untagged copies of a name
+    shared by several tagged albums are left alone, since we can't tell which one they are."""
+    by_name: dict[tuple[str, str], list[Copy]] = {}
+    for c in copies:
+        by_name.setdefault((artist_key(c.artist), album_key(c.name) or c.name), []).append(c)
+    groups: list[list[Copy]] = []
+    used: set[int] = set()
+    for same_name in by_name.values():
+        ids = {rg for c in same_name for rg in c.release_groups}
+        if len(ids) <= 1:
+            if len(same_name) > 1:
+                groups.append(same_name)
+                used.update(id(c) for c in same_name)
+            continue
+        for rg in ids:
+            tagged = [c for c in same_name if rg in c.release_groups]
+            if len(tagged) > 1:
+                groups.append(tagged)
+                used.update(id(c) for c in tagged)
+    # Same release group under different names ("Takk" and "Takk... (Deluxe)" both tagged).
+    by_id: dict[str, list[Copy]] = {}
+    for c in copies:
+        for rg in c.release_groups:
+            by_id.setdefault(rg, []).append(c)
+    for same_id in by_id.values():
+        if len(same_id) > 1 and not all(id(c) in used for c in same_id):
+            fresh = [c for c in same_id if id(c) not in used]
+            merged = next((g for g in groups if any(c in g for c in same_id)), None)
+            if merged is not None:
+                merged.extend(fresh)
             else:
-                seen[key] = i
-    groups: dict[int, list[Copy]] = {}
-    for i, c in enumerate(copies):
-        groups.setdefault(find(i), []).append(c)
-    return [g for g in groups.values() if len(g) > 1]
+                groups.append(same_id)
+            used.update(id(c) for c in same_id)
+    return groups
 
 
 def _keep_first(group: list[Copy]) -> list[Copy]:

@@ -96,24 +96,30 @@ async def indexed_albums(session: AsyncSession) -> list[LibraryEntry]:
 
 
 class Lookup:
-    """Albums keyed by MusicBrainz id and by loose (artist, title), for many questions in a row."""
+    """Albums keyed by MusicBrainz id and by loose (artist, title), for many questions in a row.
+
+    Same name with different MusicBrainz ids means different albums (Paolo Conte has four "Paolo Conte"):
+    a name match only counts when one side has no id."""
 
     def __init__(self, entries: list[LibraryEntry], how_name: str = "name") -> None:
         self.by_id: dict[str, LibraryEntry] = {}
-        self.by_name: dict[tuple[str, str], LibraryEntry] = {}
+        self.by_name: dict[tuple[str, str], list[LibraryEntry]] = {}
         self.how_name = how_name
         for e in entries:
             if e.release_group_id:
                 self.by_id.setdefault(e.release_group_id.lower(), e)
-            self.by_name.setdefault((artist_key(e.artist), album_key(e.name)), e)
+            self.by_name.setdefault((artist_key(e.artist), album_key(e.name)), []).append(e)
 
     def find(self, release_group_id: str | None, artist: str, title: str) -> OwnedAlbum | None:
-        e = self.by_id.get((release_group_id or "").lower()) if release_group_id else None
+        wanted = (release_group_id or "").lower()
+        e = self.by_id.get(wanted) if wanted else None
         if e:
             return OwnedAlbum(e.name, e.artist, "musicbrainz", e.album_id)
-        e = self.by_name.get((artist_key(artist), album_key(title)))
-        if e and album_key(title):
-            return OwnedAlbum(e.name, e.artist, self.how_name, e.album_id)
+        if not album_key(title):
+            return None
+        for e in self.by_name.get((artist_key(artist), album_key(title)), []):
+            if not wanted or not e.release_group_id:
+                return OwnedAlbum(e.name, e.artist, self.how_name, e.album_id)
         return None
 
 

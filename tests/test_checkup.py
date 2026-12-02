@@ -298,3 +298,43 @@ async def test_checkup_reports_damaged_and_stuck_requests(ctx):
         ("Half", "incomplete", 3),
     ]
     assert [s["title"] for s in report["stuck"]] == ["Slow"]
+
+
+async def test_same_name_with_different_musicbrainz_ids_is_not_a_duplicate(ctx):
+    """Paolo Conte has four albums called "Paolo Conte"."""
+    headers = await ctx.login()
+    for year in (1974, 1975, 1984):
+        make_album(ctx, f"Paolo Conte/Paolo Conte ({year})", 1)
+    await index(
+        ctx,
+        [
+            song(1, "Paolo Conte", "Paolo Conte", f"{JF}/Paolo Conte/Paolo Conte (1974)", rg="g74", album_id="p1"),
+            song(1, "Paolo Conte", "Paolo Conte", f"{JF}/Paolo Conte/Paolo Conte (1975)", rg="g75", album_id="p2"),
+            song(1, "Paolo Conte", "Paolo Conte", f"{JF}/Paolo Conte/Paolo Conte (1984)", rg="g84", album_id="p3"),
+        ],
+    )
+    report = (await ctx.client.get("/api/v1/library/checkup", headers=headers)).json()
+    assert report["duplicates"] == []
+
+
+async def test_request_for_another_album_with_the_same_name_goes_through(ctx):
+    headers = await ctx.login()
+    await index(ctx, [song(1, "Ágætis byrjun: Test", "Sigur Rós", None, rg="another-album")])
+    response = await ctx.client.post("/api/v1/requests", json={"releaseGroupId": RG_ID}, headers=headers)
+    assert response.status_code == 200, response.text
+
+
+async def test_tagged_copies_with_different_names_are_one_album(ctx):
+    headers = await ctx.login()
+    make_album(ctx, "S/Takk (2005)", 1)
+    make_album(ctx, "S/Takk... Deluxe", 1)
+    await index(
+        ctx,
+        [
+            song(1, "Takk", "S", f"{JF}/S/Takk (2005)", rg="g", album_id="a1"),
+            song(1, "Different name", "S", f"{JF}/S/Takk... Deluxe", rg="g", album_id="a2"),
+        ],
+    )
+    report = (await ctx.client.get("/api/v1/library/checkup", headers=headers)).json()
+    assert len(report["duplicates"]) == 1
+    assert report["duplicates"][0]["reason"] == "musicbrainz"
