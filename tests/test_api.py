@@ -11,7 +11,7 @@ async def test_health_needs_no_login(ctx):
     response = await ctx.client.get("/api/v1/health")
     assert response.status_code == 200
     body = response.json()
-    assert body["version"] == "1.1.0"
+    assert body["version"] == "1.2.0"
     assert body["jellyfin"] == "ok"
 
 

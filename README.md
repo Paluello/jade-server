@@ -80,9 +80,20 @@ Tutto lo stato di Jade-Server sta in `data/jade` (database, chiave dei token, ce
 `in coda → ricerca nelle sorgenti → (scegli tu | download) → verifica → tag e archiviazione → aggiornamento Jellyfin → da controllare → approvato | scartato`
 
 - I file vengono preparati in `MUSIC_DIR/.jade-tmp` e spostati nella libreria con un'unica rinomina, quindi Jellyfin non vede mai un album a metà.
+- **Niente doppioni.** Prima di accettare una richiesta, e di nuovo prima di cercare, Jade-Server guarda se l'album c'è già: per ID MusicBrainz, poi per nome (senza badare ad accenti, maiuscole, "The", "Remastered 2011", "Deluxe Edition"), poi tra le cartelle della musica. Se c'è, non scarica niente. Dall'app puoi chiederlo comunque ("Richiedi comunque"), per esempio per un'altra edizione.
 - Una cartella già presente in libreria non viene mai sovrascritta.
 - Un album scartato va in `data/jade/trash` per 30 giorni, poi viene cancellato.
-- Jade-Server non cancella mai niente nella cartella della musica, tranne togliere un album che lui stesso ha aggiunto e che tu hai scartato (e che finisce nel cestino).
+- Jade-Server non cancella mai niente nella cartella della musica. Sposta nel cestino solo un album che lui stesso ha aggiunto e che tu hai scartato, o le copie doppie che scegli tu nel Controllo libreria.
+
+## Controllo libreria
+
+`GET /api/v1/library/checkup` (solo amministratori Jellyfin; in Jade: Account > Jade-Server > Controllo libreria) cerca:
+
+- **album doppi**: lo stesso album in più cartelle, con brani, formato e dimensione di ogni copia e quella consigliata da tenere (più brani, poi senza perdita, poi più grande);
+- **album rovinati**: album arrivati da Jade-Server a cui mancano brani, o la cui cartella non c'è più;
+- **richieste ferme** da più di un giorno.
+
+Per i doppi scegli tu quali copie togliere. Vanno nel cestino di Jade-Server (`data/jade/trash`) per 30 giorni e si possono rimettere a posto dall'app; una copia di ogni album resta sempre. Il controllo usa l'indice della libreria: dopo l'aggiornamento serve un giro dell'indice (ogni 6 ore, o subito dall'app) perché conosca le cartelle.
 
 ## Suggerimenti
 

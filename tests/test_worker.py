@@ -10,8 +10,9 @@ from tests.conftest import FIXTURES, RG_ID, folder_response, place_download
 FOLDER = "@@bob\\Music\\Sigur Ros\\Agaetis byrjun"
 
 
-async def new_request(ctx, headers) -> int:
-    response = await ctx.client.post("/api/v1/requests", json={"releaseGroupId": RG_ID}, headers=headers)
+async def new_request(ctx, headers, force: bool = False) -> int:
+    body = {"releaseGroupId": RG_ID, "force": force}
+    response = await ctx.client.post("/api/v1/requests", json=body, headers=headers)
     assert response.status_code == 200, response.text
     return response.json()["request"]["id"]
 
@@ -172,7 +173,8 @@ async def test_existing_folder_in_library_is_never_overwritten(ctx):
     existing.mkdir(parents=True)
     (existing / "mine.flac").write_bytes(b"x")
     ctx.slskd.next_responses = [folder_response("bob", FOLDER)]
-    request_id = await new_request(ctx, headers)
+    # Even when the person insists on a second copy, the folder that is there is never touched.
+    request_id = await new_request(ctx, headers, force=True)
     await run_until(ctx, request_id, headers, "downloading")
     await ctx.tick()
     place_download(ctx.dirs["downloads"], FOLDER)

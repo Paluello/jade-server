@@ -55,6 +55,7 @@ class LibraryTrack:
     artist_mbids: list[str] = field(default_factory=list)
     album_artist_mbids: list[str] = field(default_factory=list)
     release_group_mbid: str | None = None
+    path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,7 @@ def track_from_item(item: dict) -> LibraryTrack:
         artist_mbids=_mbids(ids.get("MusicBrainzArtist")),
         album_artist_mbids=_mbids(ids.get("MusicBrainzAlbumArtist")),
         release_group_mbid=_mbid(ids.get("MusicBrainzReleaseGroup")),
+        path=item.get("Path"),
     )
 
 
@@ -262,7 +264,7 @@ class JellyfinClient:
                 {
                     "IncludeItemTypes": "Audio",
                     "Recursive": "true",
-                    "Fields": "ProviderIds,Genres",
+                    "Fields": "ProviderIds,Genres,Path",
                     "EnableImages": "false",
                     "EnableUserData": "false",
                     "SortBy": "SortName",

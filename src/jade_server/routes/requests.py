@@ -10,6 +10,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from jade_server.clients.musicbrainz import CatalogUnavailable, NotFound, pick_default_edition
 from jade_server.deps import ServicesDep, SessionDep, UserDep, WorkerDep, api_error
+from jade_server.matching import find_owned
 from jade_server.models import Request, RequestState, User
 from jade_server.serialize import request_json
 from jade_server.worker import ActionError
@@ -20,6 +21,8 @@ router = APIRouter()
 class NewRequest(BaseModel):
     release_group_id: str = Field(alias="releaseGroupId")
     release_id: str | None = Field(default=None, alias="releaseId")
+    # The person saw "already in your library" and wants this album anyway (another edition, say).
+    force: bool = False
 
 
 class PickBody(BaseModel):
@@ -66,6 +69,15 @@ async def create_request(
         raise api_error(404, "not_found", "Album not found on MusicBrainz") from error
     except CatalogUnavailable as error:
         raise api_error(502, "catalog_unavailable", "MusicBrainz is not answering, try again later") from error
+    if not body.force:
+        owned = await find_owned(session, services, body.release_group_id, release["artist"], release["title"])
+        if owned:
+            raise api_error(
+                409,
+                "already_in_library",
+                f"{owned.artist} – {owned.name} is already in the library",
+                album=owned.json(),
+            )
     if release["releaseGroupId"] and release["releaseGroupId"] != body.release_group_id:
         raise api_error(422, "edition_mismatch", "This edition belongs to another album")
     if not release["tracks"]:
@@ -81,6 +93,7 @@ async def create_request(
         track_count=len(release["tracks"]),
         tracks=release["tracks"],
         state=RequestState.QUEUED,
+        allow_duplicate=body.force,
     )
     session.add(request)
     await session.commit()
