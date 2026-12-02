@@ -16,8 +16,8 @@ from jade_server.worker import Services, Worker
 bearer = HTTPBearer(auto_error=False)
 
 
-def api_error(status: int, code: str, message: str) -> HTTPException:
-    return HTTPException(status_code=status, detail={"code": code, "message": message})
+def api_error(status: int, code: str, message: str, **extra) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message, **extra})
 
 
 def get_services(request: Request) -> Services:

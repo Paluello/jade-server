@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import re
-import unicodedata
 from typing import Literal
 
 from fastapi import APIRouter, Query
@@ -9,19 +7,10 @@ from sqlalchemy import select
 
 from jade_server.clients.musicbrainz import CatalogUnavailable, NotFound
 from jade_server.deps import ServicesDep, SessionDep, UserDep, api_error
+from jade_server.matching import Lookup, indexed_albums, live_entries
 from jade_server.models import Request, RequestState
 
 router = APIRouter(prefix="/catalog")
-
-
-def _normal(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
-
-
-def _title(text: str) -> str:
-    """Album title without "(Remastered)", "[Deluxe]" and similar."""
-    return _normal(re.sub(r"[(\[][^)\]]*[)\]]", " ", text or ""))
 
 
 async def _mark(
@@ -29,7 +18,7 @@ async def _mark(
 ) -> list[dict]:
     """Adds inLibrary (found in Jellyfin) and requestId (already asked for) to each album.
 
-    With by_artist, `query` is the artist's name and the library is read by artist, so titles alone match."""
+    With by_artist, `query` is the artist's name and the library is read by artist."""
     ids = [a["id"] for a in albums]
     requested = {}
     if ids:
@@ -46,14 +35,10 @@ async def _mark(
             library = await services.jellyfin.search_albums(query)
     except Exception:  # noqa: BLE001 - marking is a nicety, never a reason to fail the search
         library = []
-    by_id = {a.release_group_id for a in library if a.release_group_id}
-    by_name = {(_normal(a.artist), _title(a.name)) for a in library}
-    titles = {_title(a.name) for a in library}
+    # The library index first (the whole library, every name spelling), then what Jellyfin answered now.
+    lookup = Lookup(await indexed_albums(session) + live_entries(library, query if by_artist else None))
     for album in albums:
-        same_title = _title(album["title"]) in titles if by_artist else False
-        album["inLibrary"] = (
-            album["id"] in by_id or same_title or (_normal(album["artist"]), _title(album["title"])) in by_name
-        )
+        album["inLibrary"] = lookup.find(album["id"], album["artist"], album["title"]) is not None
         found = requested.get(album["id"])
         album["requestId"] = found[0] if found else None
         album["requestState"] = found[1] if found else None

@@ -227,6 +227,19 @@ class Worker:
     # ----- steps -----
 
     async def step_queued(self, session: AsyncSession, r: Request) -> None:
+        # Checked again here, not only when asked: the library may have changed while the request
+        # waited, and requests queued by older versions were never checked at all.
+        if not r.allow_duplicate:
+            from jade_server.matching import find_owned
+
+            owned = await find_owned(session, self.s, r.release_group_id, r.artist, r.title)
+            if owned:
+                self._fail(
+                    r,
+                    "already_in_library",
+                    f"{owned.artist} – {owned.name} is already in the library: nothing was downloaded",
+                )
+                return
         self._reset_search(r)
 
     def _scored(self, r: Request, source: str, responses: list) -> list[Candidate]:
@@ -470,6 +483,9 @@ class Worker:
     async def retry(self, session: AsyncSession, r: Request) -> None:
         if r.state not in (RequestState.FAILED, RequestState.REJECTED, RequestState.CANCELLED):
             raise ActionError("invalid_state", "Only a failed, rejected or cancelled request can be retried")
+        if r.error_code == "already_in_library":
+            # "Try again" on an album you already have means "I want this copy too".
+            r.allow_duplicate = True
         self._reset_search(r)
         self.wake()
 

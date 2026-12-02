@@ -99,6 +99,8 @@ class Request(Base):
     library_path: Mapped[str | None] = mapped_column(String, nullable=True)
     trash_path: Mapped[str | None] = mapped_column(String, nullable=True)
     reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # True when the person asked for it even though the library already has this album.
+    allow_duplicate: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
@@ -164,6 +166,8 @@ class LibraryTrackRow(Base):
     artist_mbids: Mapped[list[Any]] = mapped_column(default=list)
     album_artist_mbids: Mapped[list[Any]] = mapped_column(default=list)
     release_group_mbid: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The file as Jellyfin sees it (its own mount, not necessarily Jade-Server's).
+    path: Mapped[str | None] = mapped_column(String, nullable=True)
     seen_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
