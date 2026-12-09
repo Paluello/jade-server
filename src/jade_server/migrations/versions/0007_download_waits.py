@@ -26,6 +26,7 @@ def upgrade() -> None:
         batch.add_column(sa.Column("file_retries", sa.JSON(), nullable=True))
         batch.add_column(sa.Column("requeues", sa.Integer(), nullable=False, server_default="0"))
         batch.add_column(sa.Column("search_round", sa.Integer(), nullable=False, server_default="0"))
+        batch.add_column(sa.Column("step_errors", sa.Integer(), nullable=False, server_default="0"))
     with op.batch_alter_table("candidates") as batch:
         batch.add_column(sa.Column("problem", sa.String(), nullable=True))
         batch.add_column(sa.Column("problem_detail", sa.Text(), nullable=True))
@@ -35,14 +36,14 @@ def upgrade() -> None:
         sa.Column("request_id", sa.Integer(), sa.ForeignKey("requests.id", ondelete="CASCADE"), nullable=False),
         sa.Column("at", sa.DateTime(), nullable=False),
         sa.Column("kind", sa.String(), nullable=False),
-        sa.Column("data", sa.JSON(), nullable=False),
+        sa.Column("data", sa.JSON(), nullable=False, server_default="{}"),
     )
     op.create_index("ix_request_events_request_id", "request_events", ["request_id"])
     op.create_table(
         "peers",
         sa.Column("username", sa.String(), primary_key=True),
-        sa.Column("rejected", sa.Integer(), nullable=False),
-        sa.Column("unresponsive", sa.Integer(), nullable=False),
+        sa.Column("rejected", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("unresponsive", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("last_problem_at", sa.DateTime(), nullable=True),
         sa.Column("last_reason", sa.Text(), nullable=True),
         sa.Column("last_success_at", sa.DateTime(), nullable=True),

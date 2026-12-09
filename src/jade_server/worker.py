@@ -47,6 +47,11 @@ WAIT_REMOTE = "remote_queue"
 WAIT_SERVICE = "service"
 # How often to ask the other user for the place in their queue, when slskd doesn't say on its own.
 PLACE_EVERY = timedelta(minutes=5)
+# slskd errors in a row on one request (about 30 seconds) before it stops waiting for them.
+STEP_ERRORS = 10
+# Problems that are about the user, not the folder: their other folders are not tried on their own.
+PEER_GONE = re.compile(r"offline|timed out|timeout|refused|unreachable|not connected", re.IGNORECASE)
+PEER_PROBLEMS = ("peer_offline", "peer_rejected", "peer_refused", "peer_queue_too_long")
 
 
 class ActionError(Exception):
@@ -133,7 +138,6 @@ class Worker:
 
     async def tick(self) -> None:
         """Advances every unfinished request by one step."""
-        settings = self.s.settings
         async with self.s.sessions() as session:
             ids = list(
                 await session.scalars(
@@ -155,40 +159,51 @@ class Worker:
         active = sum(n for kind, n in rows if kind != WAIT_REMOTE)
         down = await self._soulseek_down()
         for request_id in ids:
-            async with self.s.sessions() as session:
-                request = await session.get(Request, request_id)
-                if request is None or request.state not in RequestState.WORKING:
-                    continue
-                if request.state == RequestState.QUEUED:
-                    if active >= settings.max_active_requests or active + waiting >= (
-                        settings.max_active_requests + settings.max_waiting_requests
-                    ):
-                        continue
-                    active += 1
-                before = (request.state, request.progress, request.step_detail, request.wait_kind, request.wait_detail)
-                was_waiting = request.wait_kind == WAIT_REMOTE
-                if down and self._uses_soulseek(request):
-                    self._hold_for_service(request, down)
+            try:
+                active, waiting = await self._tick_one(request_id, down, active, waiting)
+            except Exception:  # noqa: BLE001 - one broken request must not stop the others
+                log.exception("request %s: step failed", request_id)
+
+    async def _tick_one(self, request_id: int, down: str | None, active: int, waiting: int) -> tuple[int, int]:
+        """One step for one request. Returns the place counts, updated."""
+        settings = self.s.settings
+        async with self.s.sessions() as session:
+            request = await session.get(Request, request_id)
+            if request is None or request.state not in RequestState.WORKING:
+                return active, waiting
+            if request.state == RequestState.QUEUED:
+                if active >= settings.max_active_requests or active + waiting >= (
+                    settings.max_active_requests + settings.max_waiting_requests
+                ):
+                    return active, waiting
+                active += 1
+            before = (request.state, request.progress, request.step_detail, request.wait_kind, request.wait_detail)
+            was_waiting = request.wait_kind == WAIT_REMOTE
+            if down and self._uses_soulseek(request):
+                self._hold_for_service(request, down)
+            else:
+                if request.wait_kind == WAIT_SERVICE:
+                    self._service_back(request)
+                try:
+                    await self.step(session, request)
+                except SlskdError as error:
+                    log.warning("request %s: %s", request.id, error)
+                    await self._step_error(session, request, error)
+                except JellyfinError as error:
+                    # Services that are down are not the album's fault: try again on the next tick.
+                    log.warning("request %s: %s", request.id, error)
+                    request.step_detail = "service_unavailable"
                 else:
-                    if request.wait_kind == WAIT_SERVICE:
-                        self._service_back(request)
-                    try:
-                        await self.step(session, request)
-                    except SlskdError as error:
-                        log.warning("request %s: %s", request.id, error)
-                        self._hold_for_service(request, "slskd")
-                    except JellyfinError as error:
-                        # Services that are down are not the album's fault: try again on the next tick.
-                        log.warning("request %s: %s", request.id, error)
-                        request.step_detail = "service_unavailable"
-                now_waiting = request.wait_kind == WAIT_REMOTE and request.state in RequestState.BUSY
-                if was_waiting != now_waiting:
-                    waiting += 1 if now_waiting else -1
-                    active += -1 if now_waiting else 1
-                await session.commit()
-                after = (request.state, request.progress, request.step_detail, request.wait_kind, request.wait_detail)
-                if after != before:
-                    self.publish(request)
+                    request.step_errors = 0
+            now_waiting = request.wait_kind == WAIT_REMOTE and request.state in RequestState.BUSY
+            if was_waiting != now_waiting:
+                waiting += 1 if now_waiting else -1
+                active += -1 if now_waiting else 1
+            await session.commit()
+            after = (request.state, request.progress, request.step_detail, request.wait_kind, request.wait_detail)
+            if after != before:
+                self.publish(request)
+        return active, waiting
 
     async def _soulseek_down(self) -> str | None:
         """ "slskd" when slskd doesn't answer, "soulseek" when it is not on the network, None when fine."""
@@ -200,9 +215,30 @@ class Worker:
             return "slskd"
         return None if state.get("isLoggedIn", True) else "soulseek"
 
+    async def _step_error(self, session: AsyncSession, r: Request, error: SlskdError) -> None:
+        """slskd answers, but not about this request (a search it lost, a user it can't list).
+
+        After STEP_ERRORS in a row the request stops waiting: a lost search starts again, a download
+        moves to the next copy.
+        """
+        r.step_errors = (r.step_errors or 0) + 1
+        r.step_detail = "service_unavailable"
+        if r.step_errors < STEP_ERRORS:
+            return
+        r.step_errors = 0
+        if r.state == RequestState.SEARCHING and r.slskd_search_id:
+            history.log(r, "search_lost", self._now())
+            r.slskd_search_id = None
+        elif r.state == RequestState.SEARCHING:
+            self._needs_you(r, "search_failed", f"Soulseek searches fail: {error}")
+        elif r.state == RequestState.DOWNLOADING and (chosen := self._chosen(r)) is not None:
+            await self._candidate_failed(
+                r, chosen, "download_failed", "slskd could not follow this download", str(error)
+            )
+
     def _uses_soulseek(self, r: Request) -> bool:
         if r.state == RequestState.SEARCHING:
-            return bool(r.slskd_search_id)
+            return self.s.settings.slskd_enabled
         if r.state == RequestState.DOWNLOADING:
             chosen = self._chosen(r)
             return chosen is not None and chosen.source == Source.SOULSEEK
@@ -334,7 +370,10 @@ class Worker:
         return [
             c
             for c in candidates
-            if c.status == CandidateStatus.NEW and c.auto_ok and c.score_detail.get("peer", 0) < PEER_BLOCK
+            if c.status == CandidateStatus.NEW
+            and c.auto_ok
+            and not c.problem
+            and c.score_detail.get("peer", 0) < PEER_BLOCK
         ]
 
     async def _candidate_failed(
@@ -345,6 +384,10 @@ class Worker:
         candidate.problem_detail = detail
         await self._cancel_transfers(candidate)
         history.log(r, "copy_failed", self._now(), username=candidate.username or None, code=code, reason=detail)
+        if code in PEER_PROBLEMS and candidate.username:
+            for other in r.candidates:
+                if other.status == CandidateStatus.NEW and other.username == candidate.username:
+                    other.problem = "same_user"  # still pickable by hand, never started alone
         r.error_code, r.error_message = code, message
         startable = self._startable(r.candidates)
         fresh = [c for c in r.candidates if c.status == CandidateStatus.NEW]
@@ -474,17 +517,25 @@ class Worker:
     def _remote_wait(self) -> timedelta:
         return timedelta(minutes=self.s.settings.remote_queue_minutes)
 
-    async def _enqueue(self, session: AsyncSession, r: Request, candidate: Candidate, files: list[dict]) -> bool:
+    async def _enqueue(
+        self, session: AsyncSession, r: Request, candidate: Candidate, files: list[dict], retry: bool = False
+    ) -> bool:
         """Asks the user for these files. False when the copy had to be dropped (offline, refused)."""
         try:
             refused = await self.s.slskd.enqueue(candidate.username, files)
         except PeerUnavailable as error:
-            await history.peer_problem(session, candidate.username, "unresponsive", str(error), self._now())
+            # slskd answers 500 for its own troubles too: only an offline user is the user's fault.
+            if PEER_GONE.search(str(error)):
+                await history.peer_problem(session, candidate.username, "unresponsive", str(error), self._now())
             await self._candidate_failed(
                 r, candidate, "peer_offline", "The user sharing this copy is offline", str(error)
             )
             return False
         if refused:
+            if retry:
+                # Asked again right after a cancel: slskd may still hold the old transfer. Not a refusal.
+                await self._candidate_failed(r, candidate, "download_failed", "The download failed")
+                return False
             await history.peer_problem(session, candidate.username, "rejected", "files not queued", self._now())
             await self._candidate_failed(
                 r, candidate, "peer_refused", "The user sharing this copy did not accept the request"
@@ -509,12 +560,13 @@ class Worker:
             return
         await self._cancel_transfers(candidate, only=set(names))
         files = [f for f in candidate.files if f["filename"] in set(names)]
-        if not await self._enqueue(session, r, candidate, files):
+        if not await self._enqueue(session, r, candidate, files, retry=True):
             return
         for name in names:
             retries[name] = retries.get(name, 0) + 1
         r.file_retries = retries
         r.last_progress_at = self._now()
+        r.bytes_done = 0  # the files start again from zero: count from what arrives next
         for name in names:
             history.log(r, "file_retry", self._now(), username=candidate.username, file=basename(name), code=code)
 
@@ -560,6 +612,7 @@ class Worker:
             if r.requeues < 1:
                 r.requeues += 1
                 r.download_enqueued = False
+                r.bytes_done = 0
                 history.log(r, "requeued", now, username=username)
             else:
                 await self._candidate_failed(r, candidate, "download_lost", "slskd lost track of this download")
@@ -611,11 +664,14 @@ class Worker:
         now = self._now()
         places = [f.place for f in files if f.place is not None]
         place = min(places) if places else None
-        if place is None and (r.place_asked_at is None or now - r.place_asked_at >= PLACE_EVERY):
-            first = next((f for f in files if f.transfer_id), None)
+        if r.place_asked_at is None or now - r.place_asked_at >= PLACE_EVERY:
+            # slskd keeps the last answer on the transfer: ask again so the place stays fresh.
+            first = next((f for f in files if f.transfer_id and f.kind == Kind.QUEUED_REMOTE), None)
             if first is not None:
-                place = await self.s.slskd.place_in_queue(candidate.username, first.transfer_id)
+                asked = await self.s.slskd.place_in_queue(candidate.username, first.transfer_id)
                 r.place_asked_at = now
+                if asked is not None:
+                    place = asked if place is None else min(place, asked)
         detail = dict(r.wait_detail or {})
         detail["username"] = candidate.username
         if place is not None:
@@ -630,9 +686,12 @@ class Worker:
             r.wait_since = now
             r.give_up_at = r.give_up_at or now + self._remote_wait()
         if detail != (r.wait_detail or {}):
-            if detail.get("place") != (r.wait_detail or {}).get("place"):
-                history.log(r, "waiting_queue", now, username=candidate.username, place=detail.get("place"))
+            if "place" in detail and "place" not in (r.wait_detail or {}):
+                history.log(r, "waiting_queue", now, username=candidate.username, place=detail["place"])
             r.wait_detail = detail
+        if any(f.kind == Kind.QUEUED_LOCAL for f in files):
+            # Waiting for one of slskd's own download slots, not for the other user: no blame, no clock.
+            r.give_up_at = now + self._remote_wait()
         if r.give_up_at and now > r.give_up_at:
             await history.peer_problem(session, candidate.username, "unresponsive", "never sent the files", now)
             await self._candidate_failed(

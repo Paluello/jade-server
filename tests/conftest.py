@@ -202,6 +202,10 @@ class FakeSlskd:
         return self.places.get(username)
 
     async def start_search(self, text: str) -> str:
+        from jade_server.clients.slskd import SlskdError
+
+        if self.down:
+            raise SlskdError("slskd unreachable")
         self.counter += 1
         search_id = f"s{self.counter}"
         self.searches[search_id] = {"text": text, "complete": True, "responses": self.next_responses}

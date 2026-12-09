@@ -116,6 +116,8 @@ class Request(Base):
     file_retries: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     requeues: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     search_round: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # slskd errors in a row on this request while slskd itself looks fine (a lost search, a broken user).
+    step_errors: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)

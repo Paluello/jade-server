@@ -100,8 +100,9 @@ async def test_stalled_transfer_is_retried_once_then_switched(ctx):
     await ctx.tick()  # stuck: asked again
     assert len(ctx.slskd.enqueued) == 2
     ctx.slskd.set_state("bob", "InProgress", bytesTransferred=300)
+    await ctx.tick()  # moving again after the retry
     ctx.clock.advance(minutes=11)
-    await ctx.tick()
+    await ctx.tick()  # stuck a second time: next copy
     data = await ctx.get(request_id, headers)
     assert data["source"]["username"] == "carla"
     assert next(c for c in data["copies"] if c["username"] == "bob")["problem"] == "download_stalled"
@@ -218,3 +219,105 @@ async def test_whole_album_arrives_and_peer_is_forgiven(ctx):
     data = await run_until(ctx, request_id, headers, "awaiting_approval")
     kinds = [e["kind"] for e in data["events"]]
     assert "downloaded" in kinds and data["wait"] is None
+
+
+async def test_slskd_down_while_searching_waits_quietly(ctx):
+    headers = await ctx.login()
+    ctx.slskd.down = True
+    request_id = await new_request(ctx, headers)
+    await ctx.tick(20)
+    data = await ctx.get(request_id, headers)
+    assert data["state"] == "searching" and data["wait"]["kind"] == "service"
+    assert len(data["events"]) <= 2
+    ctx.slskd.down = False
+    ctx.slskd.next_responses = [folder_response("bob", FOLDER)]
+    await run_until(ctx, request_id, headers, "downloading")
+
+
+async def test_lost_search_starts_again_instead_of_waiting_forever(ctx):
+    from jade_server.clients.slskd import SlskdError
+
+    headers = await ctx.login()
+    ctx.slskd.next_responses = [folder_response("bob", FOLDER)]
+    original = ctx.slskd.search_state
+    lost = {"on": True}
+
+    async def search_state(search_id):
+        if lost["on"]:
+            raise SlskdError("slskd GET /searches/x: HTTP 404")
+        return await original(search_id)
+
+    ctx.slskd.search_state = search_state
+    request_id = await new_request(ctx, headers)
+    await ctx.tick(15)
+    assert len(ctx.slskd.searches) >= 2  # gave up on the lost search and started a new one
+    lost["on"] = False
+    await run_until(ctx, request_id, headers, "downloading")
+
+
+async def test_retried_file_starting_from_zero_is_not_called_stalled(ctx):
+    headers = await ctx.login()
+    request_id = await two_copies(ctx, headers)
+    await ctx.tick()
+    ctx.slskd.set_state("bob", "InProgress", bytesTransferred=400)
+    await ctx.tick()
+    ctx.slskd.set_state("bob", "Completed, Errored", index=0)
+    await ctx.tick()  # file 1 asked again
+    ctx.slskd.set_state("bob", "InProgress", index=0, bytesTransferred=50)
+    for _ in range(3):
+        ctx.clock.advance(minutes=6)
+        t = ctx.slskd.transfers["bob"][0]
+        t["bytesTransferred"] += 50
+        await ctx.tick()
+    data = await ctx.get(request_id, headers)
+    assert data["source"]["username"] == "bob"
+
+
+async def test_other_folders_of_an_offline_user_are_not_tried_alone(ctx):
+    headers = await ctx.login()
+    ctx.slskd.offline.add("bob")
+    ctx.slskd.next_responses = [
+        folder_response("bob", FOLDER),
+        folder_response("bob", "@@bob\\Other\\Agaetis byrjun"),
+        folder_response("carla", CARLA, free=False),
+    ]
+    request_id = await new_request(ctx, headers)
+    await run_until(ctx, request_id, headers, "downloading")
+    await ctx.tick()
+    data = await ctx.get(request_id, headers)
+    assert data["source"]["username"] == "carla"
+    assert [u for u, _ in ctx.slskd.enqueued] == ["carla"] or ctx.slskd.enqueued == []
+
+
+async def test_waiting_in_our_own_slskd_queue_does_not_blame_the_peer(ctx):
+    headers = await ctx.login()
+    request_id = await two_copies(ctx, headers)
+    await ctx.tick()
+    ctx.slskd.set_state("bob", "Queued, Locally")
+    for _ in range(4):
+        ctx.clock.advance(minutes=20)
+        await ctx.tick()
+    data = await ctx.get(request_id, headers)
+    assert data["source"]["username"] == "bob"
+
+
+async def test_one_broken_request_does_not_stop_the_others(ctx):
+    headers = await ctx.login()
+    request_id = await two_copies(ctx, headers)
+    original = ctx.slskd.downloads
+
+    async def downloads(username):
+        if username == "bob":
+            raise KeyError("boom")
+        return await original(username)
+
+    ctx.slskd.downloads = downloads
+    await ctx.tick()  # enqueue (no downloads call)
+    await ctx.tick()  # raises inside the step
+    ctx.musicbrainz.release_data["releaseGroupId"] = "rg-2"
+    ctx.slskd.next_responses = [folder_response("carla", CARLA)]
+    response = await ctx.client.post("/api/v1/requests", json={"releaseGroupId": "rg-2"}, headers=headers)
+    assert response.status_code == 200, response.text
+    other = response.json()["request"]["id"]
+    await run_until(ctx, other, headers, "downloading")
+    assert request_id != other

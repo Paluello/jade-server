@@ -12,12 +12,16 @@ from jade_server.models import Peer, Request, RequestEvent
 from jade_server.scoring import PEER_BLOCK
 
 PENALTY_PER_UNRESPONSIVE = 10
+# A request keeps its last lines only: the story is for people, not an audit log.
+MAX_EVENTS = 100
 MAX_UNRESPONSIVE_PENALTY = 30
 
 
 def log(r: Request, kind: str, now: datetime, **data: Any) -> None:
     """Adds one line to the request's story. The app turns `kind` and `data` into a sentence."""
     r.events.append(RequestEvent(kind=kind, at=now, data={k: v for k, v in data.items() if v is not None}))
+    while len(r.events) > MAX_EVENTS:
+        r.events.pop(0)
 
 
 async def peer_problem(session: AsyncSession, username: str, kind: str, reason: str | None, now: datetime) -> None:
