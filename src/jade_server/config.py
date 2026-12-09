@@ -35,10 +35,17 @@ class Settings(BaseSettings):
     secret_key: str = ""
     token_days: int = 90
     max_active_requests: int = 2
-    max_candidates_per_request: int = 3
+    max_candidates_per_request: int = 10
+    # Albums waiting in another user's queue don't hold one of the active places; at most this many wait at once.
+    max_waiting_requests: int = 4
     trash_days: int = 30
     search_timeout_seconds: int = 90
-    download_stall_hours: int = 6
+    # A copy that never starts (the other user's queue doesn't move) is dropped after this many minutes.
+    remote_queue_minutes: int = 30
+    # A download that started and stopped moving: retry the file once, then try another copy.
+    stall_minutes: int = 10
+    # Soulseek users who refused or never sent a copy are tried last for this many days.
+    peer_memory_days: int = 30
     worker_interval_seconds: float = 3.0
 
     # Library index for suggestions: how often it runs, and the pause between two artists asked to MusicBrainz.

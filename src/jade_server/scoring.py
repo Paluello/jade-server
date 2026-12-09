@@ -17,11 +17,13 @@ DURATION_TOLERANCE_S = 3
 WEIGHT_TRACKS = 40
 WEIGHT_DURATIONS = 30
 WEIGHT_FORMAT = (20, 14, 8, 4)
-WEIGHT_FREE_SLOT = 5
+WEIGHT_FREE_SLOT = 15
 WEIGHT_SPEED = 5
 WEIGHT_TITLE_IN_PATH = 5
 PENALTY_PER_MISSING_TRACK = 10
-PENALTY_QUEUE = 5
+PENALTY_QUEUE = 15
+# A user who refused a copy in the last weeks gets at least this penalty: never picked first on their own.
+PEER_BLOCK = 40
 
 
 @dataclass
@@ -137,12 +139,17 @@ def score_folder(
         score += WEIGHT_FORMAT[-1]
     detail["format"] = {"value": fmt, "preferred": format_ok}
 
-    if response.get("hasFreeUploadSlot"):
+    # Whether the copy can arrive at all matters as much as its quality: a FLAC behind 400 people is worth
+    # less than the same FLAC from someone with a free slot.
+    free = bool(response.get("hasFreeUploadSlot"))
+    if free:
         score += WEIGHT_FREE_SLOT
     speed = response.get("uploadSpeed") or 0
     score += min(WEIGHT_SPEED, speed / 1_000_000 * WEIGHT_SPEED)
     queue = response.get("queueLength") or 0
-    score -= min(PENALTY_QUEUE, queue / 10)
+    score -= min(PENALTY_QUEUE, queue / 5)
+    detail["freeSlot"] = free
+    detail["queue"] = queue
 
     if _normal(album_title) and _normal(album_title) in _normal(folder):
         score += WEIGHT_TITLE_IN_PATH
@@ -175,12 +182,24 @@ def score_responses(
     album_title: str,
     exclude: set[tuple[str, str]] = frozenset(),
     limit: int = 20,
+    penalties: dict[str, float] | None = None,
 ) -> list[ScoredFolder]:
-    """Best folders first. `exclude` holds (username, folder) pairs already tried and failed."""
-    scored = [
-        score_folder(response, folder, files, tracks, preferred_formats, album_title)
-        for response, folder, files in group_folders(responses)
-        if (response.get("username", ""), folder) not in exclude
-    ]
-    scored.sort(key=lambda s: (s.auto_ok, s.score), reverse=True)
+    """Best folders first. `exclude` holds (username, folder) pairs already tried and failed.
+
+    `penalties` lowers the score of Soulseek users who refused or never sent a copy lately; one at
+    PEER_BLOCK or more also loses its place among the copies that start on their own.
+    """
+    penalties = penalties or {}
+    scored = []
+    for response, folder, files in group_folders(responses):
+        username = response.get("username", "")
+        if (username, folder) in exclude:
+            continue
+        s = score_folder(response, folder, files, tracks, preferred_formats, album_title)
+        penalty = penalties.get(username, 0)
+        if penalty:
+            s.score = round(s.score - penalty, 2)
+            s.detail["peer"] = penalty
+        scored.append(s)
+    scored.sort(key=lambda s: (s.auto_ok and s.detail.get("peer", 0) < PEER_BLOCK, s.score), reverse=True)
     return scored[:limit]

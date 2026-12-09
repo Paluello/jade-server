@@ -399,3 +399,37 @@ async def test_library_listing_gives_up_after_three_tries():
     respx.get("http://jf/Items").mock(side_effect=httpx.ReadTimeout("slow"))
     with pytest.raises(JellyfinUnreachable):
         [t async for page in client.library_tracks() for t in page]
+
+
+@respx.mock
+async def test_slskd_enqueue_offline_peer_is_not_a_service_error():
+    from jade_server.clients.slskd import PeerUnavailable, SlskdError
+
+    client = SlskdClient("http://slskd:5030")
+    respx.post("http://slskd:5030/api/v0/transfers/downloads/bob").respond(500, text="User bob appears to be offline")
+    with pytest.raises(PeerUnavailable) as error:
+        await client.enqueue("bob", [{"filename": "a.flac", "size": 1}])
+    assert "offline" in str(error.value)
+    assert not isinstance(error.value, SlskdError)
+
+    respx.post("http://slskd:5030/api/v0/transfers/downloads/carla").respond(429, text="busy")
+    with pytest.raises(SlskdError):
+        await client.enqueue("carla", [{"filename": "a.flac", "size": 1}])
+
+
+@respx.mock
+async def test_slskd_enqueue_returns_failed_files_and_server_state():
+    client = SlskdClient("http://slskd:5030")
+    respx.post("http://slskd:5030/api/v0/transfers/downloads/bob").respond(
+        201, json={"enqueued": [{"filename": "a.flac"}], "failed": [{"filename": "b.flac"}]}
+    )
+    failed = await client.enqueue("bob", [{"filename": "a.flac", "size": 1}, {"filename": "b.flac", "size": 1}])
+    assert failed == ["b.flac"]
+
+    respx.get("http://slskd:5030/api/v0/server").respond(json={"isConnected": True, "isLoggedIn": False})
+    assert (await client.server_state())["isLoggedIn"] is False
+
+    respx.get("http://slskd:5030/api/v0/transfers/downloads/bob/t1/position").respond(json={"placeInQueue": 12})
+    assert await client.place_in_queue("bob", "t1") == 12
+    respx.get("http://slskd:5030/api/v0/transfers/downloads/bob/t2/position").respond(404)
+    assert await client.place_in_queue("bob", "t2") is None

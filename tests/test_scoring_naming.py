@@ -87,3 +87,27 @@ def test_album_and_track_paths():
 
 def test_search_text():
     assert search_text("Fontaines D.C.", "Romance (Deluxe)") == "Fontaines D C Romance Deluxe"
+
+
+def test_free_slot_beats_long_queue_for_the_same_copy():
+    busy = response("busy", "x\\Album", free=False, queue=400)
+    free = response("free", "y\\Album", free=True, queue=0)
+    scored = score_responses([busy, free], TRACKS, ["flac"], "Album")
+    assert [s.username for s in scored] == ["free", "busy"]
+    assert scored[0].score - scored[1].score >= 25
+    assert scored[0].detail["freeSlot"] is True and scored[1].detail["queue"] == 400
+
+
+def test_peer_who_rejected_goes_last_even_with_a_better_copy():
+    refused = response("refused", "x\\Album", free=True)
+    other = response("other", "y\\Album", free=False, queue=50)
+    scored = score_responses([refused, other], TRACKS, ["flac"], "Album", penalties={"refused": 40})
+    assert [s.username for s in scored] == ["other", "refused"]
+    assert scored[1].detail["peer"] == 40
+
+
+def test_simplified_text_drops_editions():
+    from jade_server.worker import simplified_text
+
+    assert simplified_text("Muse", "Absolution (Deluxe Edition) [Remastered]") == "Muse Absolution"
+    assert simplified_text("Muse", "Absolution") == "Absolution"

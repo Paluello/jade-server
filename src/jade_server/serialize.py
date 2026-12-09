@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from jade_server.models import Candidate, CandidateStatus, Request, RequestState, Source
+from jade_server.models import Candidate, CandidateStatus, Request, RequestEvent, RequestState, Source
 
 
 def iso(value: datetime | None) -> str | None:
@@ -27,7 +27,30 @@ def candidate_json(c: Candidate) -> dict[str, Any]:
         "autoOk": c.auto_ok,
         "status": c.status,
         "detail": c.score_detail,
+        "problem": c.problem,
+        "problemDetail": c.problem_detail,
+        "freeSlot": c.score_detail.get("freeSlot"),
+        "queueLength": c.score_detail.get("queue"),
     }
+
+
+def wait_json(r: Request) -> dict[str, Any] | None:
+    """What the request waits for, or None. kind: "remote_queue" (another user's queue) or "service"."""
+    if not r.wait_kind:
+        return None
+    detail = r.wait_detail or {}
+    return {
+        "kind": r.wait_kind,
+        "username": detail.get("username"),
+        "place": detail.get("place"),
+        "service": detail.get("service"),
+        "since": iso(r.wait_since),
+        "giveUpAt": iso(r.give_up_at),
+    }
+
+
+def event_json(e: RequestEvent) -> dict[str, Any]:
+    return {"at": iso(e.at), "kind": e.kind, "data": e.data or {}}
 
 
 def request_json(r: Request, coverart_url: str, include_candidates: bool = False) -> dict[str, Any]:
@@ -51,6 +74,8 @@ def request_json(r: Request, coverart_url: str, include_candidates: bool = False
         "createdAt": iso(r.created_at),
         "updatedAt": iso(r.updated_at),
         "finishedAt": iso(r.finished_at),
+        "wait": wait_json(r),
+        "attempts": r.attempts,
     }
     chosen = next((c for c in r.candidates if c.id == r.chosen_candidate_id), None)
     data["source"] = candidate_json(chosen) if chosen else None
@@ -58,4 +83,7 @@ def request_json(r: Request, coverart_url: str, include_candidates: bool = False
         data["candidates"] = [candidate_json(c) for c in r.candidates if c.status == CandidateStatus.NEW]
     if include_candidates:
         data["tracks"] = r.tracks
+        # Every copy found, tried or not, with why it was dropped: the app lets you switch to any of them.
+        data["copies"] = [candidate_json(c) for c in r.candidates]
+        data["events"] = [event_json(e) for e in r.events[-50:]]
     return data

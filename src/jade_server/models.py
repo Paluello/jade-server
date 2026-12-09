@@ -102,6 +102,23 @@ class Request(Base):
     # True when the person asked for it even though the library already has this album.
     allow_duplicate: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
+    # What the request is waiting for, when it waits: "remote_queue" (another user's queue), "service"
+    # (slskd or Soulseek is down). detail: {"username", "place", "bestPlace", "service"}.
+    wait_kind: Mapped[str | None] = mapped_column(String, nullable=True)
+    wait_detail: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    wait_since: Mapped[datetime | None] = mapped_column(nullable=True)
+    # When the copy being waited for is dropped for the next one.
+    give_up_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    enqueued_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    place_asked_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    bytes_done: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # {filename: times retried} for the chosen copy.
+    file_retries: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    requeues: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    search_round: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # slskd errors in a row on this request while slskd itself looks fine (a lost search, a broken user).
+    step_errors: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
@@ -109,6 +126,9 @@ class Request(Base):
     user: Mapped[User] = relationship(lazy="joined")
     candidates: Mapped[list[Candidate]] = relationship(
         back_populates="request", cascade="all, delete-orphan", lazy="selectin", order_by="Candidate.score.desc()"
+    )
+    events: Mapped[list[RequestEvent]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", order_by="RequestEvent.id"
     )
 
 
@@ -128,8 +148,36 @@ class Candidate(Base):
     score_detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     auto_ok: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String, default=CandidateStatus.NEW)
+    # Why this copy was dropped: peer_offline, peer_rejected, peer_queue_too_long, download_failed, ...
+    problem: Mapped[str | None] = mapped_column(String, nullable=True)
+    problem_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     request: Mapped[Request] = relationship(back_populates="candidates")
+
+
+class RequestEvent(Base):
+    """One line of a request's story: what the server tried and why it changed course."""
+
+    __tablename__ = "request_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="CASCADE"), index=True)
+    at: Mapped[datetime] = mapped_column(default=utcnow)
+    kind: Mapped[str] = mapped_column(String)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class Peer(Base):
+    """A Soulseek user who refused a download or never sent one (or did send one, later)."""
+
+    __tablename__ = "peers"
+
+    username: Mapped[str] = mapped_column(String, primary_key=True)
+    rejected: Mapped[int] = mapped_column(Integer, default=0)
+    unresponsive: Mapped[int] = mapped_column(Integer, default=0)
+    last_problem_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    last_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
 
 class Play(Base):
