@@ -65,7 +65,7 @@ docker compose -f docker-compose.existing-slskd.yml up -d --build
 | `JADE_SLSKD_API_KEY` | Una stringa casuale lunga, condivisa tra Jade-Server e slskd |
 | `JADE_PREFERRED_FORMATS` | Formati in ordine di preferenza (`flac,mp3-320`) |
 
-Altre, facoltative: `JADE_MAX_ACTIVE_REQUESTS` (richieste lavorate insieme, 2), `JADE_TRASH_DAYS` (giorni nel cestino, 30), `JADE_SEARCH_TIMEOUT_SECONDS` (90), `JADE_DOWNLOAD_STALL_HOURS` (6), `JADE_LIBRARY_INTERVAL_HOURS` (ogni quante ore rilegge la libreria per i suggerimenti, 6), `JADE_LISTENBRAINZ_ENABLED` (`false` per non chiedere artisti simili a ListenBrainz), `JADE_LISTENBRAINZ_LABS_URL` (la classifica degli artisti simili; vuoto per usare solo la radio di ListenBrainz).
+Altre, facoltative: `JADE_MAX_ACTIVE_REQUESTS` (richieste lavorate insieme, 2), `JADE_TRASH_DAYS` (giorni nel cestino, 30), `JADE_SEARCH_TIMEOUT_SECONDS` (90), `JADE_MAX_WAITING_REQUESTS` (album che aspettano insieme nella coda di altri utenti, 4), `JADE_REMOTE_QUEUE_MINUTES` (dopo quanti minuti di coda ferma si passa a un'altra copia, 30), `JADE_STALL_MINUTES` (dopo quanti minuti un download fermo viene richiesto, 10), `JADE_MAX_CANDIDATES_PER_REQUEST` (copie provate al massimo, 10), `JADE_PEER_MEMORY_DAYS` (giorni in cui chi rifiuta resta in fondo, 30), `JADE_LIBRARY_INTERVAL_HOURS` (ogni quante ore rilegge la libreria per i suggerimenti, 6), `JADE_LISTENBRAINZ_ENABLED` (`false` per non chiedere artisti simili a ListenBrainz), `JADE_LISTENBRAINZ_LABS_URL` (la classifica degli artisti simili; vuoto per usare solo la radio di ListenBrainz).
 
 ### Aggiornare e fare il backup
 
@@ -78,6 +78,24 @@ Tutto lo stato di Jade-Server sta in `data/jade` (database, chiave dei token, ce
 ## Come lavora una richiesta
 
 `in coda → ricerca nelle sorgenti → (scegli tu | download) → verifica → tag e archiviazione → aggiornamento Jellyfin → da controllare → approvato | scartato`
+
+### Quando un download non parte
+
+Su Soulseek chi condivide può metterti in coda, essere offline o rifiutare (spesso perché tu non condividi niente). Jade-Server se ne accorge e cambia copia da solo:
+
+| Cosa succede | Cosa fa Jade-Server |
+|---|---|
+| L'utente è offline o non accetta la richiesta | Passa subito alla copia successiva |
+| L'utente rifiuta i file | Passa subito alla copia successiva e mette quell'utente in fondo per 30 giorni |
+| I file restano nella sua coda | Aspetta. Se dopo 30 minuti non sono partiti e la posizione non scende, passa alla copia successiva |
+| Un file dà errore | Lo chiede di nuovo una volta, poi cambia copia |
+| Il download si ferma a metà | Dopo 10 minuti fermo lo chiede di nuovo una volta, poi cambia copia |
+| slskd dimentica il download (riavvio) | Lo chiede di nuovo una volta, poi cambia copia |
+| slskd non risponde o non è collegato a Soulseek | Le richieste aspettano senza consumare tempo, e ripartono quando torna |
+
+Prova fino a 10 copie, preferendo chi ha un posto libero e poca coda. Se una ricerca non trova niente ne fa una seconda con meno parole (senza "Deluxe Edition", "Remastered" e simili). Quando non ha più idee la richiesta passa a **Scegli tu**, con tutte le copie trovate e il motivo per cui ognuna è stata lasciata: puoi sceglierne una o cercare di nuovo. Una copia si può cambiare anche durante il download. Ogni richiesta ha la sua storia (`events`) e `GET /api/v1/status` dice se Soulseek, Jellyfin e il disco funzionano.
+
+Un album che aspetta nella coda di un altro utente non occupa uno dei posti attivi: ne lavorano 2 alla volta, più fino a 4 in attesa.
 
 - I file vengono preparati in `MUSIC_DIR/.jade-tmp` e spostati nella libreria con un'unica rinomina, quindi Jellyfin non vede mai un album a metà.
 - **Niente doppioni.** Prima di accettare una richiesta, e di nuovo prima di cercare, Jade-Server guarda se l'album c'è già: per ID MusicBrainz, poi per nome (senza badare ad accenti, maiuscole, "The", "Remastered 2011", "Deluxe Edition"), poi tra le cartelle della musica. Se c'è, non scarica niente. Dall'app puoi chiederlo comunque ("Richiedi comunque"), per esempio per un'altra edizione.

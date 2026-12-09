@@ -11,7 +11,7 @@ async def test_health_needs_no_login(ctx):
     response = await ctx.client.get("/api/v1/health")
     assert response.status_code == 200
     body = response.json()
-    assert body["version"] == "1.2.1"
+    assert body["version"] == "1.3.0"
     assert body["jellyfin"] == "ok"
 
 
@@ -179,3 +179,21 @@ async def test_health_lists_sources(ctx, tmp_path):
     body = (await ctx.client.get("/api/v1/health")).json()
     assert body["slskd"] == "disabled"
     assert body["sources"] == [{"id": "import", "name": "Cartella di importazione", "ok": True}]
+
+
+async def test_status_says_what_is_down(ctx):
+    headers = await ctx.login()
+    response = await ctx.client.get("/api/v1/status", headers=headers)
+    data = response.json()
+    assert data["soulseek"] == {"enabled": True, "reachable": True, "loggedIn": True}
+    assert data["jellyfin"]["reachable"] is True
+    assert data["disk"]["freeBytes"] > 0
+
+    ctx.slskd.logged_in = False
+    data = (await ctx.client.get("/api/v1/status", headers=headers)).json()
+    assert data["soulseek"]["loggedIn"] is False
+    ctx.slskd.down = True
+    data = (await ctx.client.get("/api/v1/status", headers=headers)).json()
+    assert data["soulseek"]["reachable"] is False
+
+    assert (await ctx.client.get("/api/v1/status")).status_code == 401

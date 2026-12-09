@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import shutil
+
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from jade_server import __version__
 from jade_server.clients.jellyfin import InvalidCredentials, JellyfinUnreachable
+from jade_server.clients.slskd import SlskdError
 from jade_server.deps import ServicesDep, SessionDep, UserDep, api_error
 from jade_server.models import Source, User, utcnow
 from jade_server.security import issue_token
@@ -44,6 +47,30 @@ async def health(services: ServicesDep) -> dict:
         "jellyfin": "ok" if jellyfin_ok else "unreachable",
         "slskd": slskd_status,  # kept for apps older than 1.3
         "sources": sources,
+    }
+
+
+@router.get("/status")
+async def status(services: ServicesDep, user: UserDep) -> dict:
+    """What works right now, for the bar on top of Requests: Soulseek, Jellyfin, space on disk."""
+    settings = services.settings
+    soulseek = {"enabled": settings.slskd_enabled, "reachable": False, "loggedIn": False}
+    if settings.slskd_enabled:
+        try:
+            state = await services.slskd.server_state()
+        except SlskdError:
+            pass
+        else:
+            soulseek["reachable"] = True
+            soulseek["loggedIn"] = bool(state.get("isLoggedIn"))
+    try:
+        free = shutil.disk_usage(settings.music_dir).free
+    except OSError:
+        free = None
+    return {
+        "soulseek": soulseek,
+        "jellyfin": {"reachable": await services.jellyfin.ping()},
+        "disk": {"freeBytes": free},
     }
 
 

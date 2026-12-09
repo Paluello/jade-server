@@ -19,11 +19,11 @@ from pathlib import Path
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from jade_server import import_folder
+from jade_server import history, import_folder
 from jade_server.clients.jellyfin import JellyfinClient, JellyfinError
 from jade_server.clients.listenbrainz import ListenBrainzClient
 from jade_server.clients.musicbrainz import MusicBrainzClient
-from jade_server.clients.slskd import SlskdClient, SlskdError
+from jade_server.clients.slskd import PeerUnavailable, SlskdClient, SlskdError
 from jade_server.config import Settings
 from jade_server.events import EventBroker
 from jade_server.importer import (
@@ -37,12 +37,16 @@ from jade_server.importer import (
     verify,
 )
 from jade_server.models import Candidate, CandidateStatus, Request, RequestState, Source, utcnow
-from jade_server.scoring import score_responses
+from jade_server.scoring import PEER_BLOCK, basename, score_responses
 from jade_server.serialize import request_json
+from jade_server.transfers import RETRYABLE, Kind, statuses
 
 log = logging.getLogger("jade_server.worker")
 
-FAILED_TRANSFER = ("Errored", "Rejected", "TimedOut", "Cancelled", "Failed", "Aborted")
+WAIT_REMOTE = "remote_queue"
+WAIT_SERVICE = "service"
+# How often to ask the other user for the place in their queue, when slskd doesn't say on its own.
+PLACE_EVERY = timedelta(minutes=5)
 
 
 class ActionError(Exception):
@@ -69,6 +73,24 @@ def search_text(artist: str, title: str) -> str:
     text = f"{artist} {title}"
     text = re.sub(r"[\(\)\[\]\{\}:;/\\\-–—_,.!?\"'&+]", " ", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+EDITION_WORDS = re.compile(
+    r"\b(deluxe|remaster(ed)?|edition|expanded|anniversary|bonus|version|reissue)\b", re.IGNORECASE
+)
+
+
+def simplified_text(artist: str, title: str) -> str:
+    """The second search, when the first found nothing: no parentheses, no edition words.
+
+    When the title is already plain, the artist is dropped instead (some folders don't name it).
+    """
+    plain = re.sub(r"[\(\[\{].*?[\)\]\}]", " ", title)
+    plain = EDITION_WORDS.sub(" ", plain)
+    plain = re.sub(r"\s+", " ", plain).strip() or title
+    if search_text(artist, plain) != search_text(artist, title):
+        return search_text(artist, plain)
+    return search_text("", plain)
 
 
 class Worker:
@@ -111,34 +133,106 @@ class Worker:
 
     async def tick(self) -> None:
         """Advances every unfinished request by one step."""
+        settings = self.s.settings
         async with self.s.sessions() as session:
             ids = list(
                 await session.scalars(
                     select(Request.id).where(Request.state.in_(RequestState.WORKING)).order_by(Request.id)
                 )
             )
-            busy = await session.scalar(
-                select(func.count()).select_from(Request).where(Request.state.in_(RequestState.BUSY))
-            )
+            rows = (
+                await session.execute(
+                    select(Request.wait_kind, func.count())
+                    .where(Request.state.in_(RequestState.BUSY))
+                    .group_by(Request.wait_kind)
+                )
+            ).all()
+        if not ids:
+            return
+        # Albums waiting in another user's queue don't hold an active place, so two slow users can't stop
+        # the whole queue; they have their own, larger limit.
+        waiting = sum(n for kind, n in rows if kind == WAIT_REMOTE)
+        active = sum(n for kind, n in rows if kind != WAIT_REMOTE)
+        down = await self._soulseek_down()
         for request_id in ids:
             async with self.s.sessions() as session:
                 request = await session.get(Request, request_id)
                 if request is None or request.state not in RequestState.WORKING:
                     continue
                 if request.state == RequestState.QUEUED:
-                    if busy >= self.s.settings.max_active_requests:
+                    if active >= settings.max_active_requests or active + waiting >= (
+                        settings.max_active_requests + settings.max_waiting_requests
+                    ):
                         continue
-                    busy += 1
-                before = (request.state, request.progress, request.step_detail)
-                try:
-                    await self.step(session, request)
-                except (SlskdError, JellyfinError) as error:
-                    # Services that are down are not the album's fault: try again on the next tick.
-                    log.warning("request %s: %s", request.id, error)
-                    request.step_detail = "service_unavailable"
+                    active += 1
+                before = (request.state, request.progress, request.step_detail, request.wait_kind, request.wait_detail)
+                was_waiting = request.wait_kind == WAIT_REMOTE
+                if down and self._uses_soulseek(request):
+                    self._hold_for_service(request, down)
+                else:
+                    if request.wait_kind == WAIT_SERVICE:
+                        self._service_back(request)
+                    try:
+                        await self.step(session, request)
+                    except SlskdError as error:
+                        log.warning("request %s: %s", request.id, error)
+                        self._hold_for_service(request, "slskd")
+                    except JellyfinError as error:
+                        # Services that are down are not the album's fault: try again on the next tick.
+                        log.warning("request %s: %s", request.id, error)
+                        request.step_detail = "service_unavailable"
+                now_waiting = request.wait_kind == WAIT_REMOTE and request.state in RequestState.BUSY
+                if was_waiting != now_waiting:
+                    waiting += 1 if now_waiting else -1
+                    active += -1 if now_waiting else 1
                 await session.commit()
-                if (request.state, request.progress, request.step_detail) != before:
+                after = (request.state, request.progress, request.step_detail, request.wait_kind, request.wait_detail)
+                if after != before:
                     self.publish(request)
+
+    async def _soulseek_down(self) -> str | None:
+        """ "slskd" when slskd doesn't answer, "soulseek" when it is not on the network, None when fine."""
+        if not self.s.settings.slskd_enabled:
+            return None
+        try:
+            state = await self.s.slskd.server_state()
+        except SlskdError:
+            return "slskd"
+        return None if state.get("isLoggedIn", True) else "soulseek"
+
+    def _uses_soulseek(self, r: Request) -> bool:
+        if r.state == RequestState.SEARCHING:
+            return bool(r.slskd_search_id)
+        if r.state == RequestState.DOWNLOADING:
+            chosen = self._chosen(r)
+            return chosen is not None and chosen.source == Source.SOULSEEK
+        return False
+
+    def _hold_for_service(self, r: Request, service: str) -> None:
+        """The request waits without spending its timers; they move forward when the service is back."""
+        now = self._now()
+        if r.wait_kind != WAIT_SERVICE:
+            history.log(r, "service_down", now, service=service)
+            r.wait_detail = {**(r.wait_detail or {}), "service": service, "resume": r.wait_kind}
+            r.wait_kind = WAIT_SERVICE
+            r.wait_since = now
+        elif (r.wait_detail or {}).get("service") != service:
+            r.wait_detail = {**(r.wait_detail or {}), "service": service}
+        r.step_detail = "service_unavailable"
+
+    def _service_back(self, r: Request) -> None:
+        now = self._now()
+        paused = now - (r.wait_since or now)
+        for name in ("give_up_at", "last_progress_at", "search_started_at"):
+            value = getattr(r, name)
+            if value is not None:
+                setattr(r, name, value + paused)
+        detail = dict(r.wait_detail or {})
+        r.wait_kind = detail.pop("resume", None)
+        detail.pop("service", None)
+        r.wait_detail = detail or None
+        r.wait_since = now if r.wait_kind else None
+        history.log(r, "service_back", now)
 
     def publish(self, request: Request) -> None:
         self.s.events.publish(request.user_id, "request.updated", request_json(request, self.s.settings.coverart_url))
@@ -159,6 +253,12 @@ class Worker:
     def _now(self) -> datetime:
         return self.s.clock()
 
+    def _clear_wait(self, r: Request) -> None:
+        r.wait_kind = None
+        r.wait_detail = None
+        r.wait_since = None
+        r.give_up_at = None
+
     def _fail(self, r: Request, code: str, message: str) -> None:
         r.state = RequestState.FAILED
         r.error_code = code
@@ -166,8 +266,20 @@ class Worker:
         r.step_detail = None
         r.progress = None
         r.finished_at = self._now()
+        self._clear_wait(r)
 
-    def _choose(self, r: Request, candidate: Candidate) -> None:
+    def _needs_you(self, r: Request, code: str | None, message: str | None) -> None:
+        """Nothing more the server can try on its own: the person decides (pick a copy, search again)."""
+        r.state = RequestState.NEEDS_PICK
+        r.error_code = code
+        r.error_message = message
+        r.step_detail = None
+        r.progress = None
+        self._clear_wait(r)
+        if code:
+            history.log(r, "needs_you", self._now(), code=code)
+
+    def _choose(self, r: Request, candidate: Candidate, by_you: bool = False) -> None:
         candidate.status = CandidateStatus.TRIED
         r.chosen_candidate_id = candidate.id
         r.download_enqueued = False
@@ -176,7 +288,23 @@ class Worker:
         r.step_detail = "queued_download"
         r.progress = 0.0
         r.last_progress_at = self._now()
+        r.enqueued_at = None
+        r.place_asked_at = None
+        r.bytes_done = 0
+        r.file_retries = None
+        r.requeues = 0
         r.attempts += 1
+        self._clear_wait(r)
+        history.log(
+            r,
+            "copy_chosen",
+            self._now(),
+            username=candidate.username or None,
+            source=candidate.source,
+            byYou=by_you or None,
+            freeSlot=candidate.score_detail.get("freeSlot"),
+            queue=candidate.score_detail.get("queue"),
+        )
 
     def _chosen(self, r: Request) -> Candidate | None:
         return next((c for c in r.candidates if c.id == r.chosen_candidate_id), None)
@@ -185,6 +313,7 @@ class Worker:
         r.state = RequestState.SEARCHING
         r.slskd_search_id = None
         r.search_started_at = None
+        r.search_round = 0
         r.chosen_candidate_id = None
         r.download_enqueued = False
         r.local_files = None
@@ -197,29 +326,42 @@ class Worker:
         r.attempts = 0
         r.refresh_attempts = 0
         r.step_detail = "searching"
+        self._clear_wait(r)
 
-    async def _candidate_failed(self, r: Request, candidate: Candidate, code: str, message: str) -> None:
+    @staticmethod
+    def _startable(candidates: list[Candidate]) -> list[Candidate]:
+        """Copies that may start without asking: sure to be right, from someone who hasn't refused lately."""
+        return [
+            c
+            for c in candidates
+            if c.status == CandidateStatus.NEW and c.auto_ok and c.score_detail.get("peer", 0) < PEER_BLOCK
+        ]
+
+    async def _candidate_failed(
+        self, r: Request, candidate: Candidate, code: str, message: str, detail: str | None = None
+    ) -> None:
         candidate.status = CandidateStatus.FAILED
+        candidate.problem = code
+        candidate.problem_detail = detail
         await self._cancel_transfers(candidate)
+        history.log(r, "copy_failed", self._now(), username=candidate.username or None, code=code, reason=detail)
         r.error_code, r.error_message = code, message
+        startable = self._startable(r.candidates)
         fresh = [c for c in r.candidates if c.status == CandidateStatus.NEW]
-        auto = [c for c in fresh if c.auto_ok]
-        if r.attempts < self.s.settings.max_candidates_per_request and auto:
-            self._choose(r, auto[0])
-        elif r.attempts < self.s.settings.max_candidates_per_request and fresh:
-            r.state = RequestState.NEEDS_PICK
-            r.step_detail = None
-            r.progress = None
+        if r.attempts < self.s.settings.max_candidates_per_request and startable:
+            self._choose(r, startable[0])
+        elif fresh:
+            self._needs_you(r, code, message)
         else:
-            self._fail(r, code, message)
+            self._needs_you(r, "copies_exhausted", f"{r.attempts} copies were tried and none arrived")
 
-    async def _cancel_transfers(self, candidate: Candidate) -> None:
+    async def _cancel_transfers(self, candidate: Candidate, only: set[str] | None = None) -> None:
         if candidate.source != Source.SOULSEEK:
             return
         try:
-            wanted = {f["filename"] for f in candidate.files}
+            wanted = only or {f["filename"] for f in candidate.files}
             for transfer in await self.s.slskd.downloads(candidate.username):
-                if transfer.get("filename") in wanted and "Completed" not in str(transfer.get("state", "")):
+                if transfer.get("filename") in wanted and "Succeeded" not in str(transfer.get("state", "")):
                     await self.s.slskd.cancel(candidate.username, transfer["id"])
         except SlskdError:
             pass
@@ -242,12 +384,14 @@ class Worker:
                 return
         self._reset_search(r)
 
-    def _scored(self, r: Request, source: str, responses: list) -> list[Candidate]:
+    def _scored(
+        self, r: Request, source: str, responses: list, penalties: dict[str, float] | None = None
+    ) -> list[Candidate]:
         settings = self.s.settings
         exclude = {
             (c.username, c.folder) for c in r.candidates if c.source == source and c.status != CandidateStatus.NEW
         }
-        scored = score_responses(responses, r.tracks, settings.preferred_formats, r.title, exclude)
+        scored = score_responses(responses, r.tracks, settings.preferred_formats, r.title, exclude, penalties=penalties)
         return [
             Candidate(
                 source=source,
@@ -272,18 +416,25 @@ class Worker:
     async def _finish_search(self, session: AsyncSession, r: Request, new: list[Candidate]) -> None:
         for stale in [c for c in r.candidates if c.status == CandidateStatus.NEW]:
             r.candidates.remove(stale)
-        new.sort(key=lambda c: (c.auto_ok, c.source == Source.IMPORT, c.score), reverse=True)
+        new.sort(
+            key=lambda c: (
+                c.auto_ok and c.score_detail.get("peer", 0) < PEER_BLOCK,
+                c.source == Source.IMPORT,
+                c.score,
+            ),
+            reverse=True,
+        )
         r.candidates.extend(new)
         await session.flush()  # gives the candidates their ids
 
-        auto = [c for c in new if c.auto_ok]
-        if auto:
-            self._choose(r, auto[0])
+        startable = self._startable(new)
+        history.log(r, "search_done", self._now(), found=len(new), auto=len(startable))
+        if startable:
+            self._choose(r, startable[0])
         elif new:
-            r.state = RequestState.NEEDS_PICK
-            r.step_detail = None
+            self._needs_you(r, None, None)
         else:
-            self._fail(r, "no_results", "No copy of this album was found in the sources")
+            self._needs_you(r, "no_results", "No copy of this album was found in the sources")
 
     async def step_searching(self, session: AsyncSession, r: Request) -> None:
         settings = self.s.settings
@@ -293,9 +444,11 @@ class Worker:
             if any(c.auto_ok for c in local) or not settings.slskd_enabled:
                 await self._finish_search(session, r, local)
                 return
-            r.slskd_search_id = await self.s.slskd.start_search(search_text(r.artist, r.title))
+            text = search_text(r.artist, r.title) if r.search_round == 0 else simplified_text(r.artist, r.title)
+            r.slskd_search_id = await self.s.slskd.start_search(text)
             r.search_started_at = self._now()
             r.step_detail = "searching"
+            history.log(r, "search_started", self._now(), text=text, round=r.search_round + 1)
             return
         state = await self.s.slskd.search_state(r.slskd_search_id)
         timed_out = self._now() - (r.search_started_at or self._now()) > timedelta(
@@ -307,7 +460,63 @@ class Worker:
         await self.s.slskd.delete_search(r.slskd_search_id)
         r.slskd_search_id = None
         local = await self._local_candidates(r)
-        await self._finish_search(session, r, local + self._scored(r, Source.SOULSEEK, responses))
+        penalties = await history.peer_penalties(session, self._now(), settings.peer_memory_days)
+        new = local + self._scored(r, Source.SOULSEEK, responses, penalties)
+        if not new and r.search_round == 0:
+            # Nothing: one more try with fewer words ("Deluxe Edition", "Remastered" and the like removed).
+            history.log(r, "search_done", self._now(), found=0, auto=0)
+            r.search_round = 1
+            return
+        await self._finish_search(session, r, new)
+
+    # ----- downloading from Soulseek -----
+
+    def _remote_wait(self) -> timedelta:
+        return timedelta(minutes=self.s.settings.remote_queue_minutes)
+
+    async def _enqueue(self, session: AsyncSession, r: Request, candidate: Candidate, files: list[dict]) -> bool:
+        """Asks the user for these files. False when the copy had to be dropped (offline, refused)."""
+        try:
+            refused = await self.s.slskd.enqueue(candidate.username, files)
+        except PeerUnavailable as error:
+            await history.peer_problem(session, candidate.username, "unresponsive", str(error), self._now())
+            await self._candidate_failed(
+                r, candidate, "peer_offline", "The user sharing this copy is offline", str(error)
+            )
+            return False
+        if refused:
+            await history.peer_problem(session, candidate.username, "rejected", "files not queued", self._now())
+            await self._candidate_failed(
+                r, candidate, "peer_refused", "The user sharing this copy did not accept the request"
+            )
+            return False
+        return True
+
+    async def _retry_files(
+        self,
+        session: AsyncSession,
+        r: Request,
+        candidate: Candidate,
+        names: list[str],
+        code: str,
+        message: str,
+        reason: str | None = None,
+    ) -> None:
+        """Asks again for files that failed or stopped, once each; the second time the copy is dropped."""
+        retries = dict(r.file_retries or {})
+        if any(retries.get(name, 0) >= 1 for name in names):
+            await self._candidate_failed(r, candidate, code, message, reason)
+            return
+        await self._cancel_transfers(candidate, only=set(names))
+        files = [f for f in candidate.files if f["filename"] in set(names)]
+        if not await self._enqueue(session, r, candidate, files):
+            return
+        for name in names:
+            retries[name] = retries.get(name, 0) + 1
+        r.file_retries = retries
+        r.last_progress_at = self._now()
+        for name in names:
+            history.log(r, "file_retry", self._now(), username=candidate.username, file=basename(name), code=code)
 
     async def step_downloading(self, session: AsyncSession, r: Request) -> None:
         candidate = self._chosen(r)
@@ -320,33 +529,119 @@ class Worker:
             r.step_detail = "verifying"
             r.progress = 1.0
             return
+        now = self._now()
+        username = candidate.username
         if not r.download_enqueued:
-            await self.s.slskd.enqueue(candidate.username, candidate.files)
+            if not await self._enqueue(session, r, candidate, candidate.files):
+                return
             r.download_enqueued = True
-            r.last_progress_at = self._now()
+            r.enqueued_at = r.last_progress_at = r.wait_since = now
+            r.give_up_at = now + self._remote_wait()
+            r.wait_kind = WAIT_REMOTE
+            r.wait_detail = {"username": username}
+            r.step_detail = f"downloading:0/{len(candidate.files)}"
+            history.log(r, "download_requested", now, username=username)
             return
 
         wanted = [f["filename"] for f in candidate.files]
-        transfers = {t.get("filename"): t for t in await self.s.slskd.downloads(candidate.username)}
-        states = [str(transfers.get(name, {}).get("state", "")) for name in wanted]
-        if any(any(word in s for word in FAILED_TRANSFER) for s in states):
-            await self._candidate_failed(r, candidate, "download_failed", "The download failed")
+        files = statuses(wanted, await self.s.slskd.downloads(username))
+
+        rejected = next((f for f in files if f.kind == Kind.REJECTED), None)
+        if rejected:
+            await history.peer_problem(session, username, "rejected", rejected.reason, now)
+            await self._candidate_failed(
+                r, candidate, "peer_rejected", "The user sharing this copy refused to send it", rejected.reason
+            )
             return
-        progress = sum(float(transfers.get(name, {}).get("percentComplete") or 0) for name in wanted)
-        progress = round(progress / (100 * len(wanted)), 3) if wanted else 0.0
-        if progress > (r.progress or 0):
-            r.progress = progress
-            r.last_progress_at = self._now()
-        done = sum(1 for s in states if "Succeeded" in s)
-        r.step_detail = f"downloading:{done}/{len(wanted)}"
-        if done == len(wanted):
+
+        missing = [f for f in files if f.kind == Kind.MISSING]
+        if len(missing) == len(files):
+            # slskd forgot the whole download (restarted, cleared): ask again once.
+            if r.requeues < 1:
+                r.requeues += 1
+                r.download_enqueued = False
+                history.log(r, "requeued", now, username=username)
+            else:
+                await self._candidate_failed(r, candidate, "download_lost", "slskd lost track of this download")
+            return
+
+        broken = [f for f in files if f.kind in RETRYABLE or f.kind == Kind.MISSING]
+        if broken:
+            reason = next((f.reason for f in broken if f.reason), None)
+            await self._retry_files(
+                session, r, candidate, [f.filename for f in broken], "download_failed", "The download failed", reason
+            )
+            return
+
+        done = sum(1 for f in files if f.kind == Kind.SUCCEEDED)
+        total_size = sum(f.get("size") or 0 for f in candidate.files)
+        transferred = sum(f.bytes for f in files)
+        if total_size:
+            progress = round(min(transferred / total_size, 1.0), 3)
+        else:
+            progress = round(done / len(files), 3) if files else 0.0
+        r.progress = max(progress, r.progress or 0)
+        r.step_detail = f"downloading:{done}/{len(files)}"
+        if done == len(files):
+            await history.peer_success(session, username, now)
+            self._clear_wait(r)
             r.state = RequestState.VERIFYING
             r.step_detail = "verifying"
             r.progress = 1.0
+            history.log(r, "downloaded", now, username=username)
             return
-        stall = timedelta(minutes=self.s.settings.stall_minutes)
-        if self._now() - (r.last_progress_at or self._now()) > stall:
-            await self._candidate_failed(r, candidate, "download_failed", "The download stopped moving")
+
+        started = any(f.kind in (Kind.IN_PROGRESS, Kind.SUCCEEDED) or f.bytes > 0 for f in files)
+        if not started:
+            await self._wait_in_queue(session, r, candidate, files)
+            return
+
+        if r.wait_kind == WAIT_REMOTE:
+            self._clear_wait(r)
+            history.log(r, "download_started", now, username=username)
+        if transferred > (r.bytes_done or 0):
+            r.bytes_done = transferred
+            r.last_progress_at = now
+        elif now - (r.last_progress_at or now) > timedelta(minutes=self.s.settings.stall_minutes):
+            stuck = [f.filename for f in files if f.kind != Kind.SUCCEEDED]
+            await self._retry_files(session, r, candidate, stuck, "download_stalled", "The download stopped moving")
+
+    async def _wait_in_queue(self, session: AsyncSession, r: Request, candidate: Candidate, files: list) -> None:
+        """Nothing has started: the files sit in the other user's queue. Give up when the place stops improving."""
+        now = self._now()
+        places = [f.place for f in files if f.place is not None]
+        place = min(places) if places else None
+        if place is None and (r.place_asked_at is None or now - r.place_asked_at >= PLACE_EVERY):
+            first = next((f for f in files if f.transfer_id), None)
+            if first is not None:
+                place = await self.s.slskd.place_in_queue(candidate.username, first.transfer_id)
+                r.place_asked_at = now
+        detail = dict(r.wait_detail or {})
+        detail["username"] = candidate.username
+        if place is not None:
+            best = detail.get("bestPlace")
+            if best is not None and place < best:
+                r.give_up_at = now + self._remote_wait()  # moving forward: keep waiting
+            if best is None or place < best:
+                detail["bestPlace"] = place
+            detail["place"] = place
+        if r.wait_kind != WAIT_REMOTE:
+            r.wait_kind = WAIT_REMOTE
+            r.wait_since = now
+            r.give_up_at = r.give_up_at or now + self._remote_wait()
+        if detail != (r.wait_detail or {}):
+            if detail.get("place") != (r.wait_detail or {}).get("place"):
+                history.log(r, "waiting_queue", now, username=candidate.username, place=detail.get("place"))
+            r.wait_detail = detail
+        if r.give_up_at and now > r.give_up_at:
+            await history.peer_problem(session, candidate.username, "unresponsive", "never sent the files", now)
+            await self._candidate_failed(
+                r,
+                candidate,
+                "peer_queue_too_long",
+                "The user sharing this copy never started sending it",
+                f"place {detail['place']}" if detail.get("place") is not None else None,
+            )
 
     async def step_verifying(self, session: AsyncSession, r: Request) -> None:
         candidate = self._chosen(r)
@@ -446,6 +741,7 @@ class Worker:
             raise ActionError("invalid_state", "Only an album waiting for approval can be approved")
         r.state = RequestState.APPROVED
         r.finished_at = self._now()
+        history.log(r, "approved", self._now())
 
     async def reject(self, session: AsyncSession, r: Request, reason: str | None, try_another: bool) -> None:
         if r.state != RequestState.AWAITING_APPROVAL:
@@ -461,6 +757,7 @@ class Worker:
         if chosen:
             chosen.status = CandidateStatus.REJECTED
         r.reject_reason = reason
+        history.log(r, "rejected", self._now(), reason=reason, tryAnother=try_another or None)
         if try_another:
             self._reset_search(r)
             self.wake()
@@ -470,23 +767,32 @@ class Worker:
             r.finished_at = self._now()
 
     async def pick(self, session: AsyncSession, r: Request, candidate_id: int) -> None:
-        if r.state not in (RequestState.NEEDS_PICK, RequestState.FAILED):
+        """Picks a copy: while the request waits for one, after a failure, or instead of the one downloading."""
+        if r.state not in (RequestState.NEEDS_PICK, RequestState.FAILED, RequestState.DOWNLOADING):
             raise ActionError("invalid_state", "A copy can only be picked while the request waits for one")
         candidate = next((c for c in r.candidates if c.id == candidate_id), None)
-        if candidate is None or candidate.status != CandidateStatus.NEW:
+        if candidate is None or candidate.status not in (CandidateStatus.NEW, CandidateStatus.FAILED):
             raise ActionError("unknown_candidate", "This copy is not available", status=404)
+        if r.state == RequestState.DOWNLOADING:
+            current = self._chosen(r)
+            if current is not None:
+                if r.download_enqueued:
+                    await self._cancel_transfers(current)
+                current.status = CandidateStatus.FAILED
+                current.problem = "changed_by_you"
         r.error_code = r.error_message = None
         r.finished_at = None
-        self._choose(r, candidate)
+        self._choose(r, candidate, by_you=True)
         self.wake()
 
     async def retry(self, session: AsyncSession, r: Request) -> None:
-        if r.state not in (RequestState.FAILED, RequestState.REJECTED, RequestState.CANCELLED):
+        if r.state not in (RequestState.FAILED, RequestState.REJECTED, RequestState.CANCELLED, RequestState.NEEDS_PICK):
             raise ActionError("invalid_state", "Only a failed, rejected or cancelled request can be retried")
         if r.error_code == "already_in_library":
             # "Try again" on an album you already have means "I want this copy too".
             r.allow_duplicate = True
         self._reset_search(r)
+        history.log(r, "retried", self._now())
         self.wake()
 
     async def cancel(self, session: AsyncSession, r: Request) -> None:
@@ -504,6 +810,8 @@ class Worker:
         r.step_detail = None
         r.progress = None
         r.finished_at = self._now()
+        self._clear_wait(r)
+        history.log(r, "cancelled", self._now())
 
     def clean_trash(self) -> None:
         """Deletes rejected albums that have been in the trash longer than `trash_days`."""

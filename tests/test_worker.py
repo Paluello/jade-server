@@ -74,11 +74,13 @@ async def test_incomplete_folder_never_starts_alone(ctx):
     assert picked.json()["state"] == "downloading"
 
 
-async def test_no_results_fails_and_retry_searches_again(ctx):
+async def test_no_results_needs_you_after_a_simpler_search_and_retry_searches_again(ctx):
     headers = await ctx.login()
     request_id = await new_request(ctx, headers)
-    data = await run_until(ctx, request_id, headers, "failed")
+    data = await run_until(ctx, request_id, headers, "needs_pick")
     assert data["errorCode"] == "no_results"
+    assert data["candidates"] == []
+    assert len(ctx.slskd.searches) == 2  # the second search had fewer words
 
     ctx.slskd.next_responses = [folder_response("bob", FOLDER)]
     retried = await ctx.client.post(f"/api/v1/requests/{request_id}/retry", headers=headers)
@@ -95,6 +97,11 @@ async def test_failed_download_moves_to_next_copy(ctx):
     request_id = await new_request(ctx, headers)
     await run_until(ctx, request_id, headers, "downloading")
     await ctx.tick()
+    ctx.slskd.finish("bob", "Completed, Errored")
+    await ctx.tick()
+    data = await ctx.get(request_id, headers)
+    assert data["source"]["username"] == "bob"  # an error is retried once with the same user
+    assert len(ctx.slskd.enqueued) == 2
     ctx.slskd.finish("bob", "Completed, Errored")
     await ctx.tick()
     data = await ctx.get(request_id, headers)
@@ -121,8 +128,9 @@ async def test_wrong_durations_fail_verification(ctx):
         await session.commit()
     place_download(ctx.dirs["downloads"], FOLDER)
     ctx.slskd.finish("bob")
-    data = await run_until(ctx, request_id, headers, "failed")
-    assert data["errorCode"] == "verification_failed"
+    data = await run_until(ctx, request_id, headers, "needs_pick")
+    assert data["errorCode"] == "copies_exhausted"
+    assert data["copies"][0]["problem"] == "verification_failed"
     assert not (ctx.dirs["music"] / "Sigur Rós").exists()
 
 
@@ -227,17 +235,23 @@ async def test_jellyfin_refresh_retries_then_still_finishes(ctx):
     assert ctx.jellyfin.refresh_calls == 3
 
 
-async def test_stalled_download_gives_up_after_timeout(ctx):
+async def test_remote_queue_gives_up_after_30_minutes(ctx):
     headers = await ctx.login()
     ctx.slskd.next_responses = [folder_response("bob", FOLDER)]
     request_id = await new_request(ctx, headers)
     await run_until(ctx, request_id, headers, "downloading")
     await ctx.tick()
-    ctx.clock.advance(hours=7)
+    data = await ctx.get(request_id, headers)
+    assert data["wait"]["kind"] == "remote_queue" and data["wait"]["username"] == "bob"
+    ctx.clock.advance(minutes=29)
+    await ctx.tick()
+    assert (await ctx.get(request_id, headers))["state"] == "downloading"
+    ctx.clock.advance(minutes=2)
     await ctx.tick()
     data = await ctx.get(request_id, headers)
-    assert data["state"] == "failed"
-    assert data["errorCode"] == "download_failed"
+    assert data["state"] == "needs_pick"
+    assert data["errorCode"] == "copies_exhausted"
+    assert data["copies"][0]["problem"] == "peer_queue_too_long"
     assert ctx.slskd.cancelled  # the transfers on slskd were stopped
 
 
@@ -326,6 +340,6 @@ async def test_soulseek_turned_off_never_searches(ctx):
     ctx.slskd.next_responses = [folder_response("bob", FOLDER)]
     headers = await ctx.login()
     request_id = await new_request(ctx, headers)
-    data = await run_until(ctx, request_id, headers, "failed")
+    data = await run_until(ctx, request_id, headers, "needs_pick")
     assert data["errorCode"] == "no_results"
     assert ctx.slskd.searches == {}
