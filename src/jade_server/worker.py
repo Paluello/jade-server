@@ -344,7 +344,7 @@ class Worker:
             r.step_detail = "verifying"
             r.progress = 1.0
             return
-        stall = timedelta(hours=self.s.settings.download_stall_hours)
+        stall = timedelta(minutes=self.s.settings.stall_minutes)
         if self._now() - (r.last_progress_at or self._now()) > stall:
             await self._candidate_failed(r, candidate, "download_failed", "The download stopped moving")
 
