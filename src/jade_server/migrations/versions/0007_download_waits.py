@@ -57,6 +57,16 @@ def downgrade() -> None:
         batch.drop_column("problem_detail")
         batch.drop_column("problem")
     with op.batch_alter_table("requests") as batch:
-        for name in ("search_round", "requeues", "file_retries", "bytes_done", "place_asked_at", "enqueued_at",
-                     "give_up_at", "wait_since", "wait_detail", "wait_kind"):
+        for name in (
+            "search_round",
+            "requeues",
+            "file_retries",
+            "bytes_done",
+            "place_asked_at",
+            "enqueued_at",
+            "give_up_at",
+            "wait_since",
+            "wait_detail",
+            "wait_kind",
+        ):
             batch.drop_column(name)

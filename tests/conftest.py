@@ -182,9 +182,24 @@ class FakeSlskd:
         self.transfers: dict[str, list[dict[str, Any]]] = {}
         self.cancelled: list[str] = []
         self.counter = 0
+        self.offline: set[str] = set()
+        self.refuse_files: set[str] = set()
+        self.down = False
+        self.logged_in = True
+        self.places: dict[str, int] = {}
 
     async def ping(self) -> bool:
-        return True
+        return not self.down
+
+    async def server_state(self) -> dict[str, Any]:
+        from jade_server.clients.slskd import SlskdError
+
+        if self.down:
+            raise SlskdError("slskd unreachable")
+        return {"isConnected": self.logged_in, "isLoggedIn": self.logged_in}
+
+    async def place_in_queue(self, username: str, transfer_id: str) -> int | None:
+        return self.places.get(username)
 
     async def start_search(self, text: str) -> str:
         self.counter += 1
@@ -201,14 +216,32 @@ class FakeSlskd:
     async def delete_search(self, search_id: str) -> None:
         pass
 
-    async def enqueue(self, username: str, files: list[dict[str, Any]]) -> None:
+    async def enqueue(self, username: str, files: list[dict[str, Any]]) -> list[str]:
+        from jade_server.clients.slskd import PeerUnavailable, SlskdError
+
+        if self.down:
+            raise SlskdError("slskd unreachable")
+        if username in self.offline:
+            raise PeerUnavailable(f"User {username} appears to be offline")
         self.enqueued.append((username, [f["filename"] for f in files]))
-        self.transfers[username] = [
-            {"id": f"t-{username}-{i}", "filename": f["filename"], "state": "Queued, Remotely", "percentComplete": 0}
-            for i, f in enumerate(files)
-        ]
+        existing = {t["filename"]: t for t in self.transfers.get(username, [])}
+        for f in files:
+            existing[f["filename"]] = {
+                "id": f"t-{username}-{len(self.enqueued)}-{f['filename'][-8:]}",
+                "filename": f["filename"],
+                "state": "Queued, Remotely",
+                "percentComplete": 0,
+                "bytesTransferred": 0,
+                "placeInQueue": self.places.get(username),
+            }
+        self.transfers[username] = list(existing.values())
+        return [f["filename"] for f in files if f["filename"] in self.refuse_files]
 
     async def downloads(self, username: str) -> list[dict[str, Any]]:
+        from jade_server.clients.slskd import SlskdError
+
+        if self.down:
+            raise SlskdError("slskd unreachable")
         return self.transfers.get(username, [])
 
     async def cancel(self, username: str, transfer_id: str) -> None:
@@ -219,6 +252,14 @@ class FakeSlskd:
         for t in self.transfers[username]:
             t["state"] = state
             t["percentComplete"] = 100 if "Succeeded" in state else t["percentComplete"]
+            if "Succeeded" in state:
+                t["bytesTransferred"] = 1000
+
+    def set_state(self, username: str, state: str, index: int | None = None, **fields: Any) -> None:
+        for i, t in enumerate(self.transfers[username]):
+            if index is None or i == index:
+                t["state"] = state
+                t.update(fields)
 
 
 def folder_response(

@@ -9,7 +9,11 @@ import httpx
 
 
 class SlskdError(Exception):
-    pass
+    """slskd itself is unreachable or refuses to work: not the album's fault."""
+
+
+class PeerUnavailable(Exception):
+    """slskd works, but could not reach the user sharing the copy (offline, or refused the connection)."""
 
 
 class SlskdClient:
@@ -52,9 +56,45 @@ class SlskdClient:
         except SlskdError:
             pass
 
-    async def enqueue(self, username: str, files: list[dict[str, Any]]) -> None:
+    async def enqueue(self, username: str, files: list[dict[str, Any]]) -> list[str]:
+        """Asks the user for these files. Returns the files slskd could not queue.
+
+        slskd answers 500 when it cannot reach the user ("User x appears to be offline"): that is the
+        user's problem, so it is raised as PeerUnavailable, not SlskdError.
+        """
         payload = [{"filename": f["filename"], "size": f["size"]} for f in files]
-        await self._request("POST", f"/transfers/downloads/{username}", json=payload)
+        try:
+            response = await self.http.request(
+                "POST", self.base_url + f"/transfers/downloads/{username}", headers=self.headers, json=payload
+            )
+        except httpx.TransportError as error:
+            raise SlskdError(f"slskd unreachable: {error}") from error
+        if response.status_code == 500:
+            raise PeerUnavailable(response.text.strip().strip('"') or f"{username} is not reachable")
+        if response.status_code >= 400:
+            raise SlskdError(f"slskd POST /transfers/downloads: HTTP {response.status_code}")
+        try:
+            data = response.json()
+        except ValueError:
+            return []
+        failed = (data.get("failed") or data.get("Failed") or []) if isinstance(data, dict) else []
+        return [f if isinstance(f, str) else str(f.get("filename", "")) for f in failed]
+
+    async def server_state(self) -> dict[str, Any]:
+        """{"isConnected", "isLoggedIn", ...}: whether slskd is on the Soulseek network."""
+        return (await self._request("GET", "/server", timeout=5)).json()
+
+    async def place_in_queue(self, username: str, transfer_id: str) -> int | None:
+        """Asks the other user where this file is in their queue. None when they don't say."""
+        try:
+            data = (await self._request("GET", f"/transfers/downloads/{username}/{transfer_id}/position")).json()
+        except (SlskdError, ValueError):
+            return None
+        if isinstance(data, int):
+            return data
+        if isinstance(data, dict) and isinstance(data.get("placeInQueue"), int):
+            return data["placeInQueue"]
+        return None
 
     async def downloads(self, username: str) -> list[dict[str, Any]]:
         """Every transfer from this user, flattened: [{"id", "filename", "state", "percentComplete", ...}]."""
