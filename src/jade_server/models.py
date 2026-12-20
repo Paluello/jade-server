@@ -216,6 +216,7 @@ class LibraryTrackRow(Base):
     release_group_mbid: Mapped[str | None] = mapped_column(String, nullable=True)
     # The file as Jellyfin sees it (its own mount, not necessarily Jade-Server's).
     path: Mapped[str | None] = mapped_column(String, nullable=True)
+    has_lyrics: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     seen_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
@@ -284,3 +285,37 @@ class HiddenItem(Base):
     key: Mapped[str] = mapped_column(String, primary_key=True)
     label: Mapped[str] = mapped_column(String, default="")
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+# ----- Lyrics -----
+
+
+class LyricsCheck(Base):
+    """What the server found out about a song's lyrics the last time it looked."""
+
+    __tablename__ = "lyrics_checks"
+
+    track_id: Mapped[str] = mapped_column(String, primary_key=True)
+    # ok, added, improved, replaced, doubtful, missing, instrumental
+    status: Mapped[str] = mapped_column(String)
+    # Why the lyrics look wrong (too_long, other_title, ...), for doubtful and replaced songs.
+    reasons: Mapped[list[Any]] = mapped_column(default=list)
+    # Whether Jellyfin had lyrics when the song was checked: when that changes, it is checked again.
+    had_lyrics: Mapped[bool] = mapped_column(Boolean, default=False)
+    lrclib_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(default=utcnow)
+    # When the server last changed the lyrics in Jellyfin (added or replaced), so the apps fetch them again.
+    changed_at: Mapped[datetime | None] = mapped_column(nullable=True, index=True)
+
+
+class LyricsSignal(Base):
+    """A hint from the app that a song's lyrics may be wrong (opened and closed at once), one per person,
+    song and day."""
+
+    __tablename__ = "lyrics_signals"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    track_id: Mapped[str] = mapped_column(String, primary_key=True, index=True)
+    day: Mapped[str] = mapped_column(String, primary_key=True)
+    kind: Mapped[str] = mapped_column(String)
+    at: Mapped[datetime] = mapped_column(default=utcnow)

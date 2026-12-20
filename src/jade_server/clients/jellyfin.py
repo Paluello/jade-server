@@ -56,6 +56,23 @@ class LibraryTrack:
     album_artist_mbids: list[str] = field(default_factory=list)
     release_group_mbid: str | None = None
     path: str | None = None
+    # What Jellyfin says: True, False, or None for servers older than 10.9.
+    has_lyrics: bool | None = None
+
+
+@dataclass(frozen=True)
+class SongLyrics:
+    """A song's lyrics as Jellyfin serves them, with what the lyrics file says about itself."""
+
+    lines: list[tuple[str, float | None]]
+    is_synced: bool
+    title: str | None = None
+    artist: str | None = None
+    length_seconds: float | None = None
+
+    @property
+    def text(self) -> str:
+        return "\n".join(text for text, _ in self.lines)
 
 
 @dataclass(frozen=True)
@@ -114,6 +131,26 @@ def track_from_item(item: dict) -> LibraryTrack:
         album_artist_mbids=_mbids(ids.get("MusicBrainzAlbumArtist")),
         release_group_mbid=_mbid(ids.get("MusicBrainzReleaseGroup")),
         path=item.get("Path"),
+        has_lyrics=item.get("HasLyrics") if isinstance(item.get("HasLyrics"), bool) else None,
+    )
+
+
+def lyrics_from_dto(data: dict) -> SongLyrics | None:
+    meta = data.get("Metadata") or {}
+    lines = []
+    for line in data.get("Lyrics") or []:
+        start = line.get("Start")
+        lines.append((line.get("Text") or "", start / 10_000_000 if isinstance(start, int | float) else None))
+    if not any(text.strip() for text, _ in lines):
+        return None
+    length = meta.get("Length")
+    synced = bool(meta.get("IsSynced")) or any(start for _, start in lines)
+    return SongLyrics(
+        lines=lines,
+        is_synced=synced,
+        title=meta.get("Title") or None,
+        artist=meta.get("Artist") or None,
+        length_seconds=length / 10_000_000 if isinstance(length, int | float) and length > 0 else None,
     )
 
 
@@ -134,9 +171,13 @@ class JellyfinClient:
         value = AUTH + (f', Token="{token}"' if token else "")
         return {"Authorization": value}
 
-    async def _request(self, method: str, path: str, *, token: str | None = None, **kwargs) -> httpx.Response:
+    async def _request(
+        self, method: str, path: str, *, token: str | None = None, headers: dict[str, str] | None = None, **kwargs
+    ) -> httpx.Response:
         try:
-            return await self.http.request(method, self.base_url + path, headers=self._headers(token), **kwargs)
+            return await self.http.request(
+                method, self.base_url + path, headers={**self._headers(token), **(headers or {})}, **kwargs
+            )
         except httpx.TransportError as error:
             raise JellyfinUnreachable(str(error)) from error
 
@@ -280,6 +321,37 @@ class JellyfinClient:
             if len(items) < self.LIBRARY_PAGE:
                 return
             start += len(items)
+
+    # ----- lyrics -----
+
+    async def lyrics(self, item_id: str) -> SongLyrics | None:
+        """The lyrics Jellyfin has for a song (10.9 and later), or None when it has none."""
+        response = await self._request("GET", f"/Audio/{item_id}/Lyrics", token=self.api_key)
+        if response.status_code == 404:
+            return None
+        if response.status_code >= 400:
+            raise JellyfinError(f"Lyrics failed: HTTP {response.status_code}")
+        return lyrics_from_dto(response.json())
+
+    async def save_lyrics(self, item_id: str, text: str, extension: str) -> None:
+        """Gives Jellyfin a lyrics file for a song (`lrc` for synced lyrics, `txt` for plain ones).
+        Jellyfin keeps it next to the song or in its own metadata folder, as the library is set up."""
+        response = await self._request(
+            "POST",
+            f"/Audio/{item_id}/Lyrics",
+            token=self.api_key,
+            params={"fileName": f"lyrics.{extension}"},
+            content=text.encode("utf-8"),
+            headers={"Content-Type": "text/plain"},
+        )
+        if response.status_code >= 400:
+            raise JellyfinError(f"Saving lyrics failed: HTTP {response.status_code}")
+
+    async def delete_lyrics(self, item_id: str) -> None:
+        """Removes the song's lyrics file. Lyrics written inside the song's own tags can't be removed."""
+        response = await self._request("DELETE", f"/Audio/{item_id}/Lyrics", token=self.api_key)
+        if response.status_code >= 400 and response.status_code != 404:
+            raise JellyfinError(f"Deleting lyrics failed: HTTP {response.status_code}")
 
     async def user_track_data(self, user_id: str) -> list[UserTrackData]:
         """Songs one person played or liked, as Jellyfin counts them (plays from every app)."""

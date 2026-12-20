@@ -18,6 +18,7 @@ L'app funziona benissimo anche senza: Jade-Server aggiunge solo la ricerca onlin
 - Ricerca nelle sorgenti con un punteggio per ogni copia trovata: numero di brani, durate, formato preferito, velocità. Se la copia migliore è chiaramente giusta parte da sola, altrimenti scegli tu dall'app.
 - Verifica dei file, tag MusicBrainz, copertina, nomi ordinati: `Artista/Album (Anno)/NN - Titolo.ext`.
 - Coda che sopravvive ai riavvii, aggiornamenti in tempo reale verso l'app.
+- Testi: trova quelli che mancano su LRCLIB e si accorge da solo di quelli sbagliati (vedi [Testi](#testi)).
 - Suggerimenti dalla tua libreria, per ognuno: "Per te", "Riscopri" e radio da un brano, un album o un artista. Ogni suggerimento dice perché (vedi [Suggerimenti](#suggerimenti)).
 
 ## Installazione
@@ -65,7 +66,7 @@ docker compose -f docker-compose.existing-slskd.yml up -d --build
 | `JADE_SLSKD_API_KEY` | Una stringa casuale lunga, condivisa tra Jade-Server e slskd |
 | `JADE_PREFERRED_FORMATS` | Formati in ordine di preferenza (`flac,mp3-320`) |
 
-Altre, facoltative: `JADE_MAX_ACTIVE_REQUESTS` (richieste lavorate insieme, 2), `JADE_TRASH_DAYS` (giorni nel cestino, 30), `JADE_SEARCH_TIMEOUT_SECONDS` (90), `JADE_MAX_WAITING_REQUESTS` (album che aspettano insieme nella coda di altri utenti, 4), `JADE_REMOTE_QUEUE_MINUTES` (dopo quanti minuti di coda ferma si passa a un'altra copia, 30), `JADE_STALL_MINUTES` (dopo quanti minuti un download fermo viene richiesto, 10), `JADE_MAX_CANDIDATES_PER_REQUEST` (copie provate al massimo, 10), `JADE_PEER_MEMORY_DAYS` (giorni in cui chi rifiuta resta in fondo, 30), `JADE_LIBRARY_INTERVAL_HOURS` (ogni quante ore rilegge la libreria per i suggerimenti, 6), `JADE_LISTENBRAINZ_ENABLED` (`false` per non chiedere artisti simili a ListenBrainz), `JADE_LISTENBRAINZ_LABS_URL` (la classifica degli artisti simili; vuoto per usare solo la radio di ListenBrainz).
+Altre, facoltative: `JADE_MAX_ACTIVE_REQUESTS` (richieste lavorate insieme, 2), `JADE_TRASH_DAYS` (giorni nel cestino, 30), `JADE_SEARCH_TIMEOUT_SECONDS` (90), `JADE_MAX_WAITING_REQUESTS` (album che aspettano insieme nella coda di altri utenti, 4), `JADE_REMOTE_QUEUE_MINUTES` (dopo quanti minuti di coda ferma si passa a un'altra copia, 30), `JADE_STALL_MINUTES` (dopo quanti minuti un download fermo viene richiesto, 10), `JADE_MAX_CANDIDATES_PER_REQUEST` (copie provate al massimo, 10), `JADE_PEER_MEMORY_DAYS` (giorni in cui chi rifiuta resta in fondo, 30), `JADE_LIBRARY_INTERVAL_HOURS` (ogni quante ore rilegge la libreria per i suggerimenti, 6), `JADE_LISTENBRAINZ_ENABLED` (`false` per non chiedere artisti simili a ListenBrainz), `JADE_LISTENBRAINZ_LABS_URL` (la classifica degli artisti simili; vuoto per usare solo la radio di ListenBrainz), `JADE_LYRICS_ENABLED` (`false` per non toccare i testi), `JADE_LYRICS_PAUSE_SECONDS` (pausa tra due brani chiesti a LRCLIB, 1), `JADE_LYRICS_INTERVAL_HOURS` (ogni quante ore cerca brani da controllare, 1).
 
 ### Aggiornare e fare il backup
 
@@ -126,6 +127,20 @@ Jade-Server impara dai tuoi ascolti (quelli che l'app manda e i contatori di Jel
 **Privacy.** La cronologia d'ascolto non lascia mai il server. Ogni 6 ore Jade-Server legge la libreria da Jellyfin e chiede a MusicBrainz e ListenBrainz informazioni sugli artisti, mandando solo l'identificativo MusicBrainz dell'artista. Con `JADE_LISTENBRAINZ_ENABLED=false` non contatta nemmeno ListenBrainz.
 
 I collegamenti funzionano con i brani che hanno gli ID MusicBrainz nei tag (gli album arrivati da Jade-Server li hanno; per gli altri c'è [Picard](https://picard.musicbrainz.org)). Senza ID restano i generi di Jellyfin. `GET /api/v1/library/health` dice quanta parte della libreria è collegata.
+
+## Testi
+
+Jade-Server tiene in ordine i testi delle canzoni, in sottofondo, un brano al secondo, partendo dai più ascoltati. Per ogni brano chiede a [LRCLIB](https://lrclib.net), un archivio libero di testi, il testo di quel brano preciso: stesso titolo, stesso artista e durata uguale entro 2 secondi.
+
+- **Testo mancante:** lo dà a Jellyfin (sincronizzato se c'è, altrimenti semplice). Jellyfin lo salva accanto al brano o nella sua cartella dei metadati, come è impostata la libreria.
+- **Testo sbagliato:** se ha righe dopo la fine del brano, se il file del testo dice un altro titolo, un altro artista o un'altra durata, o se le parole non c'entrano con la versione giusta, lo sostituisce con quello di LRCLIB.
+- **Testo dubbio:** se non c'è niente di meglio lo lascia, ma lo segna, e l'app mostra un avviso sopra il testo.
+- **Testo semplice** quando LRCLIB ha le stesse parole sincronizzate: lo sostituisce con quello sincronizzato.
+- **Senza segnalare niente a mano:** se l'app vede che un testo viene aperto e chiuso subito, lo dice al server. Quando succede con due persone, o in tre giorni diversi, il server riguarda il brano.
+
+Ci pensa anche il plugin LrcLib di Jellyfin, se l'hai: Jade-Server lavora sopra, controlla anche i testi che ha messo il plugin e non sovrascrive mai un testo giusto. Un testo scritto dentro i tag del file non si può togliere: se è sbagliato resta segnato come dubbio.
+
+A LRCLIB arrivano solo titolo, artista, album e durata del brano. `GET /api/v1/lyrics/summary` (solo amministratori) dice quanti testi ha aggiunto, sistemato o segnato come dubbi, con l'elenco dei dubbi.
 
 ## Uso responsabile
 

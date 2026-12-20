@@ -56,6 +56,14 @@ class Settings(BaseSettings):
     listenbrainz_url: str = "https://api.listenbrainz.org"
     listenbrainz_labs_url: str = "https://labs.api.listenbrainz.org"
 
+    # Lyrics: songs without lyrics get them from LRCLIB (title, artist, album and length are sent), and
+    # lyrics that look like another song's are replaced, or marked doubtful when there is nothing better.
+    lyrics_enabled: bool = True
+    lrclib_url: str = "https://lrclib.net"
+    # Pause between two songs asked to LRCLIB, and how often the server looks for songs to check.
+    lyrics_pause_seconds: float = 1.0
+    lyrics_interval_hours: float = 1.0
+
     @property
     def preferred_formats(self) -> list[str]:
         return [f.strip().lower() for f in self.preferred_formats_raw.split(",") if f.strip()]
