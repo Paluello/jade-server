@@ -105,6 +105,7 @@ class LibraryIndexer:
                     "album_artist_mbids": t.album_artist_mbids,
                     "release_group_mbid": t.release_group_mbid,
                     "path": t.path,
+                    "has_lyrics": t.has_lyrics,
                     "seen_at": started,
                 }
                 for t in page

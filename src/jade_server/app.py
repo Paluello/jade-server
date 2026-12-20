@@ -12,12 +12,14 @@ from fastapi.responses import JSONResponse
 from jade_server import __version__
 from jade_server.clients.jellyfin import JellyfinClient
 from jade_server.clients.listenbrainz import ListenBrainzClient
+from jade_server.clients.lrclib import LrclibClient
 from jade_server.clients.musicbrainz import MusicBrainzClient
 from jade_server.clients.slskd import SlskdClient
 from jade_server.config import Settings
 from jade_server.db import make_engine, make_sessionmaker, run_migrations
 from jade_server.library import LibraryIndexer
-from jade_server.routes import auth, catalog, library, plays, requests, suggestions
+from jade_server.lyrics import LyricsKeeper
+from jade_server.routes import auth, catalog, library, lyrics, plays, requests, suggestions
 from jade_server.worker import Services, Worker
 
 
@@ -28,6 +30,7 @@ def create_app(
     musicbrainz: MusicBrainzClient | None = None,
     slskd: SlskdClient | None = None,
     listenbrainz: ListenBrainzClient | None = None,
+    lrclib: LrclibClient | None = None,
     start_worker: bool = True,
 ) -> FastAPI:
     settings = settings or Settings()
@@ -55,17 +58,32 @@ def create_app(
         app.state.services = services
         app.state.worker = worker
         app.state.indexer = indexer
+        keeper = (
+            LyricsKeeper(services, lrclib or LrclibClient(settings.lrclib_url, interval=settings.lyrics_pause_seconds))
+            if settings.lyrics_enabled
+            else None
+        )
+        app.state.lyrics = keeper
         if start_worker:
             worker.start()
             indexer.start()
+            if keeper:
+                keeper.start()
         try:
             yield
         finally:
-            task = getattr(app.state, "index_task", None)
-            if task and not task.done():
-                task.cancel()
+            for name in ("index_task", "lyrics_task"):
+                task = getattr(app.state, name, None)
+                if task and not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):  # noqa: BLE001 - shutting down
+                        pass
             await worker.stop()
             await indexer.stop()
+            if keeper:
+                await keeper.stop()
             await engine.dispose()
 
     app = FastAPI(title="Jade-Server", version=__version__, lifespan=lifespan)
@@ -75,7 +93,7 @@ def create_app(
         detail = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
         return JSONResponse(status_code=exc.status_code, content={"error": detail})
 
-    for module in (auth, catalog, requests, plays, library, suggestions):
+    for module in (auth, catalog, requests, plays, library, suggestions, lyrics):
         app.include_router(module.router, prefix="/api/v1")
     return app
 

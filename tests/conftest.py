@@ -46,6 +46,9 @@ class FakeJellyfin:
         self.user_data: dict[str, list[UserTrackData]] = {}
         self.listing_fails_after: int | None = None
         self.up = True
+        self.song_lyrics: dict[str, Any] = {}
+        self.saved_lyrics: list[tuple[str, str, str]] = []
+        self.deleted_lyrics: list[str] = []
 
     async def ping(self) -> bool:
         return self.up
@@ -83,6 +86,46 @@ class FakeJellyfin:
 
     async def user_track_data(self, user_id: str) -> list[UserTrackData]:
         return self.user_data.get(user_id, [])
+
+    async def lyrics(self, item_id: str):
+        return self.song_lyrics.get(item_id)
+
+    async def save_lyrics(self, item_id: str, text: str, extension: str) -> None:
+        from jade_server.clients.jellyfin import SongLyrics
+        from jade_server.lyrics import parse_lrc
+
+        self.saved_lyrics.append((item_id, text, extension))
+        lines = parse_lrc(text) if extension == "lrc" else [(line, None) for line in text.splitlines()]
+        self.song_lyrics[item_id] = SongLyrics(lines=lines, is_synced=extension == "lrc")
+
+    async def delete_lyrics(self, item_id: str) -> None:
+        self.deleted_lyrics.append(item_id)
+        self.song_lyrics.pop(item_id, None)
+
+
+class FakeLrclib:
+    def __init__(self) -> None:
+        self.exact: dict[tuple[str, str], Any] = {}
+        self.versions: dict[tuple[str, str], list[Any]] = {}
+        self.calls: list[str] = []
+        self.down = False
+
+    async def get(self, *, title: str, artist: str, album: str | None, duration_seconds: float | None):
+        from jade_server.clients.lrclib import LyricsUnavailable
+
+        self.calls.append(f"get:{title}")
+        if self.down:
+            raise LyricsUnavailable("down")
+        found = self.exact.get((title, artist))
+        if found is None or (
+            duration_seconds and found.duration_seconds and abs(found.duration_seconds - duration_seconds) > 2
+        ):
+            return None
+        return found
+
+    async def search(self, *, title: str, artist: str):
+        self.calls.append(f"search:{title}")
+        return self.versions.get((title, artist), [])
 
 
 class FakeListenBrainz:
@@ -356,12 +399,14 @@ class Ctx:
 async def ctx(settings: Settings, dirs: dict[str, Path]):
     jellyfin, musicbrainz, slskd, clock = FakeJellyfin(), FakeMusicBrainz(), FakeSlskd(), Clock()
     listenbrainz = FakeListenBrainz()
+    lrclib = FakeLrclib()
     app = create_app(
         settings,
         jellyfin=jellyfin,
         musicbrainz=musicbrainz,
         slskd=slskd,
         listenbrainz=listenbrainz,
+        lrclib=lrclib,
         start_worker=False,
     )
     async with LifespanManager(app):
@@ -370,4 +415,5 @@ async def ctx(settings: Settings, dirs: dict[str, Path]):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             ctx = Ctx(app, client, jellyfin, musicbrainz, slskd, clock, dirs)
             ctx.listenbrainz = listenbrainz
+            ctx.lrclib = lrclib
             yield ctx
