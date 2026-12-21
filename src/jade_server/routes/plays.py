@@ -28,6 +28,19 @@ def is_counted(seconds_played: float, duration_seconds: float | None) -> bool:
     return seconds_played >= min(ENOUGH_SECONDS, duration_seconds / 2)
 
 
+# A song left in its first seconds was hardly heard: on its own it says little about the song.
+BOUNCE_SECONDS = 10.0
+
+
+def grade(seconds_played: float, duration_seconds: float | None, skipped: bool) -> str:
+    """How a play went: "bounce" (left at once), "skip", "partial" (stopped without skipping), "full"."""
+    if is_counted(seconds_played, duration_seconds):
+        return "full"
+    if seconds_played < BOUNCE_SECONDS:
+        return "bounce"
+    return "skip" if skipped else "partial"
+
+
 class PlayIn(BaseModel):
     track_id: str = Field(alias="trackId", min_length=1, max_length=100)
     started_at: datetime = Field(alias="startedAt")
@@ -35,6 +48,7 @@ class PlayIn(BaseModel):
     duration_seconds: float | None = Field(default=None, alias="durationSeconds", ge=0)
     skipped: bool = False
     source: str | None = Field(default=None, max_length=200)
+    context: str | None = Field(default=None, max_length=200)
 
 
 @router.post("/plays")
@@ -56,6 +70,7 @@ async def add_plays(plays: list[PlayIn], session: SessionDep, user: UserDep) -> 
                 "duration_seconds": p.duration_seconds,
                 "skipped": p.skipped,
                 "source": p.source,
+                "context": p.context,
             }
         )
     result = await session.execute(insert(Play).values(rows).on_conflict_do_nothing())

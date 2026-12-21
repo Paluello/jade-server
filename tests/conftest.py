@@ -131,11 +131,25 @@ class FakeLrclib:
 class FakeListenBrainz:
     def __init__(self) -> None:
         self.similar: dict[str, list[dict[str, Any]]] = {}
+        self.popularity: dict[str, tuple[int, int]] = {}
+        self.tags: dict[str, list[dict[str, Any]]] = {}
+        self.similar_songs: dict[str, list[dict[str, Any]]] = {}
         self.calls: list[str] = []
 
     async def similar_artists(self, artist_mbid: str, limit: int = 25) -> list[dict[str, Any]]:
         self.calls.append(artist_mbid)
         return self.similar.get(artist_mbid, [])
+
+    async def recording_popularity(self, mbids: list[str]) -> dict[str, tuple[int, int]]:
+        self.calls.append(f"popularity:{len(mbids)}")
+        return {m: self.popularity[m] for m in mbids if m in self.popularity}
+
+    async def recording_tags(self, mbids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        return {m: self.tags[m] for m in mbids if m in self.tags}
+
+    async def similar_recordings(self, mbid: str, algorithm: str) -> list[dict[str, Any]]:
+        self.calls.append(f"similar-recordings:{mbid}")
+        return self.similar_songs.get(mbid, [])
 
 
 class FakeMusicBrainz:

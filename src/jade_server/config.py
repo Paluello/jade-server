@@ -63,6 +63,16 @@ class Settings(BaseSettings):
     listenbrainz_enabled: bool = True
     listenbrainz_url: str = "https://api.listenbrainz.org"
     listenbrainz_labs_url: str = "https://labs.api.listenbrainz.org"
+    # Similar songs come from an experimental ListenBrainz service whose "algorithm" name changes now and
+    # then: when it does, songs fall back to similar artists until the name here is updated.
+    listenbrainz_recordings_algorithm: str = (
+        "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30"
+    )
+    # How many songs per person are asked for similar songs at each library index (one call each).
+    similar_recordings_per_run: int = 300
+
+    # Playlists ("mix"): the time zone used for "this morning" and "Monday" when the app doesn't say its own.
+    timezone: str = "Europe/Rome"
 
     # Lyrics: songs without lyrics get them from LRCLIB (title, artist, album and length are sent), and
     # lyrics that look like another song's are replaced, or marked doubtful when there is nothing better.

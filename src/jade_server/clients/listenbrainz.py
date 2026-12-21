@@ -140,3 +140,98 @@ class ListenBrainzClient:
         except ValueError as error:
             raise SimilarUnavailable("not JSON") from error
         return similar_from_radio(artist_mbid, data)[:limit]
+
+    # ----- recordings: popularity, tags, similar recordings -----
+
+    async def _json(self, method: str, url: str, **kwargs: Any) -> Any:
+        await self.limiter.wait()
+        try:
+            response = await self.http.request(method, url, headers={"User-Agent": USER_AGENT}, **kwargs)
+        except httpx.TransportError as error:
+            raise SimilarUnavailable(str(error) or type(error).__name__) from error
+        if response.status_code >= 400:
+            raise SimilarUnavailable(f"HTTP {response.status_code}")
+        try:
+            return response.json()
+        except ValueError as error:
+            raise SimilarUnavailable("not JSON") from error
+
+    async def recording_popularity(self, mbids: list[str]) -> dict[str, tuple[int, int]]:
+        """Listens and listeners on ListenBrainz for each recording: {mbid: (listens, people)}."""
+        data = await self._json("POST", f"{self.base_url}/1/popularity/recording", json={"recording_mbids": mbids})
+        return popularity_from(data)
+
+    async def recording_tags(self, mbids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """Tags of each recording, its own first and then its artist's: {mbid: [{"name", "count"}]}."""
+        data = await self._json(
+            "POST", f"{self.base_url}/1/metadata/recording/", json={"recording_mbids": mbids, "inc": "tag"}
+        )
+        return tags_from(data)
+
+    async def similar_recordings(self, mbid: str, algorithm: str) -> list[dict[str, Any]]:
+        """Recordings heard in the same sessions as this one, as [{"id", "score"}] with scores from 1 down."""
+        if not self.labs_url:
+            return []
+        data = await self._json(
+            "GET",
+            f"{self.labs_url}/similar-recordings/json",
+            params={"recording_mbids": mbid, "algorithm": algorithm},
+        )
+        return similar_recordings_from(mbid, data)
+
+
+def popularity_from(data: Any) -> dict[str, tuple[int, int]]:
+    found: dict[str, tuple[int, int]] = {}
+    for item in data if isinstance(data, list) else []:
+        if isinstance(item, dict) and item.get("recording_mbid"):
+            found[str(item["recording_mbid"]).lower()] = (
+                int(item.get("total_listen_count") or 0),
+                int(item.get("total_user_count") or 0),
+            )
+    return found
+
+
+def tags_from(data: Any) -> dict[str, list[dict[str, Any]]]:
+    found: dict[str, list[dict[str, Any]]] = {}
+    for mbid, entry in (data if isinstance(data, dict) else {}).items():
+        groups = entry.get("tag") if isinstance(entry, dict) else None
+        if not isinstance(groups, dict):
+            continue
+        tags: dict[str, int] = {}
+        # The recording's own tags count in full; the artist's fill in when a song has few.
+        for level, weight in (("recording", 1.0), ("release_group", 0.7), ("artist", 0.5)):
+            for tag in groups.get(level) or []:
+                name = str(tag.get("tag") or "").strip().casefold() if isinstance(tag, dict) else ""
+                if name:
+                    tags[name] = max(tags.get(name, 0), round(max(int(tag.get("count") or 1), 1) * weight * 10))
+        ranked = sorted(tags.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
+        found[str(mbid).lower()] = [{"name": name, "count": count} for name, count in ranked]
+    return found
+
+
+def _walk_recordings(value: Any):
+    if isinstance(value, dict):
+        if value.get("recording_mbid") and "score" in value:
+            yield value
+        else:
+            for child in value.values():
+                yield from _walk_recordings(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _walk_recordings(child)
+
+
+def similar_recordings_from(seed: str, data: Any) -> list[dict[str, Any]]:
+    """The labs answer changes shape between versions: every object with a recording id and a score counts."""
+    best: dict[str, float] = {}
+    for item in _walk_recordings(data):
+        mbid = str(item["recording_mbid"]).lower()
+        try:
+            score = float(item.get("score") or 0)
+        except (TypeError, ValueError):
+            continue
+        if mbid != seed.lower() and score > best.get(mbid, 0):
+            best[mbid] = score
+    top = max(best.values(), default=0.0)
+    ranked = sorted(best.items(), key=lambda kv: -kv[1])
+    return [{"id": mbid, "score": round(score / top, 4)} for mbid, score in ranked] if top > 0 else []

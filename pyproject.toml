@@ -1,6 +1,6 @@
 [project]
 name = "jade-server"
-version = "1.5.0"
+version = "1.6.0"
 description = "Companion server for the Jade music app: request albums into your Jellyfin library"
 readme = "README.md"
 license = "AGPL-3.0-only"
