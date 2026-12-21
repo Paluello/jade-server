@@ -20,6 +20,7 @@ def upgrade() -> None:
         sa.Column("track_id", sa.String(), primary_key=True),
         sa.Column("path", sa.String(), nullable=False),
         sa.Column("features", sa.JSON(none_as_null=True), nullable=True),
+        sa.Column("version", sa.Integer(), nullable=False),
         sa.Column("analysed_at", sa.DateTime(), nullable=False),
     )
 

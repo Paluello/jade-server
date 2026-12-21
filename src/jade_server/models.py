@@ -324,14 +324,15 @@ class SimilarRecordingFetch(Base):
 
 
 class TrackSound(Base):
-    """What a song sounds like: the 23 numbers bliss computes from the audio file (None when the file
-    could not be read). Analysed again when the file moves."""
+    """What a song sounds like: the 16 numbers worked out from the audio file (None when the file could
+    not be read). Analysed again when the file moves or the analysis changes."""
 
     __tablename__ = "track_sounds"
 
     track_id: Mapped[str] = mapped_column(String, primary_key=True)
     path: Mapped[str] = mapped_column(String)
     features: Mapped[list[Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
     analysed_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 

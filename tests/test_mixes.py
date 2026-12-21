@@ -252,9 +252,21 @@ async def test_with_no_plays_the_mix_of_the_day_says_it_is_learning(ctx):
 
 
 def sound(energy: float, tempo: float = 0.0, shade: float = 0.0) -> list[float]:
-    """23 numbers as bliss gives them: tempo, then timbre, loudness and notes. `energy` drives the loud
-    and bright ones; `shade` moves the notes, to make groups of songs that sound alike."""
-    return [tempo, energy, energy, 0.0, energy, 0.0, 0.0, 0.0, energy, -energy, *([shade] * 13)]
+    """16 numbers like the worker's: tempo, timbre, loudness, harmony. `energy` drives the loud and bright
+    ones; `shade` moves the harmony, to make groups of songs that sound alike."""
+    return [
+        120 + 60 * tempo,
+        energy,
+        2000 + 1500 * energy,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -20 + 10 * energy,
+        3 - 2 * energy,
+        *([shade] * 6),
+    ]
 
 
 async def test_analysis_goes_most_played_first_and_survives_bad_files(ctx, home, dirs):
@@ -309,7 +321,7 @@ async def test_the_worker_reads_real_files_and_reports_broken_ones(tmp_path):
     broken.write_bytes(b"not audio")
     good = str(FIXTURES / "track.flac")
     found = await analyze_in_process([good, str(broken), str(FIXTURES / "track.mp3")])
-    assert len(found[good]) == FEATURES and all(-1 <= x <= 1 for x in found[good])
+    assert len(found[good]) == FEATURES and found[good][8] < 0, "loudness is in decibels under full scale"
     assert found[str(broken)] is None
     assert len(found[str(FIXTURES / "track.mp3")]) == FEATURES
 

@@ -1,9 +1,9 @@
 """What songs sound like: a slow, light analysis of the audio files, one small batch at a time.
 
-Each song becomes 23 numbers (tempo, loudness, brightness, noisiness, and the notes it uses), computed
-by bliss, the library behind several open-source players' "similar sounding" playlists. Nothing leaves
-the server. From those numbers the mixes get three things tags cannot give: how intense a song is
-compared with the rest of the library, which songs sound alike, and an order that flows.
+Each song becomes 16 numbers: tempo, loudness and dynamics, brightness, noisiness, and which notes
+sound together (see `sound_worker`). Nothing leaves the server. From those numbers the mixes get three
+things tags cannot give: how intense a song is compared with the rest of the library, which songs
+sound alike, and an order that flows.
 
 It starts from the songs people play, uses one low-priority process, pauses between batches, and picks
 up where it left off. Mixes work from the start and get better as the analysis goes on.
@@ -26,9 +26,11 @@ from jade_server.worker import Services
 
 log = logging.getLogger("jade_server.sound")
 
-FEATURES = 23
-# Positions in the 23 numbers, as bliss orders them. All go from -1 to 1.
-TEMPO, ZCR, CENTROID, ROLLOFF, FLATNESS, LOUDNESS, LOUDNESS_STD = 0, 1, 2, 4, 6, 8, 9
+FEATURES = 16
+# Positions in the 16 numbers.
+TEMPO, ZCR, CENTROID, LOUDNESS, LOUDNESS_STD = 0, 1, 2, 8, 9
+# Raised when the numbers change meaning: songs analysed by an older version are analysed again.
+VERSION = 1
 BATCH_TIMEOUT_SECONDS = 900
 
 Analyze = Callable[[list[str]], Awaitable[dict[str, list[float] | None]]]
@@ -117,7 +119,11 @@ class SoundKeeper:
                 .outerjoin(TrackSound, TrackSound.track_id == LibraryTrackRow.id)
                 .outerjoin(plays, plays.c.track_id == LibraryTrackRow.id)
                 .where(LibraryTrackRow.path.is_not(None))
-                .where((TrackSound.track_id.is_(None)) | (TrackSound.path != LibraryTrackRow.path))
+                .where(
+                    (TrackSound.track_id.is_(None))
+                    | (TrackSound.path != LibraryTrackRow.path)
+                    | (TrackSound.version != VERSION)
+                )
                 .order_by(func.coalesce(plays.c.plays, 0).desc(), LibraryTrackRow.id)
             )
             return [(track_id, path) for track_id, path in rows]
@@ -161,7 +167,7 @@ class SoundKeeper:
         return {"analysed": done, "failed": failed}
 
     def _row(self, track_id: str, path: str, features: list[float] | None) -> TrackSound:
-        return TrackSound(track_id=track_id, path=path, features=features, analysed_at=self.s.clock())
+        return TrackSound(track_id=track_id, path=path, features=features, version=VERSION, analysed_at=self.s.clock())
 
 
 async def summary(session) -> dict[str, int]:

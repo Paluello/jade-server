@@ -39,7 +39,7 @@ from jade_server.recommend import (
     spread,
     top_artists,
 )
-from jade_server.sound import CENTROID, LOUDNESS, LOUDNESS_STD, TEMPO, ZCR
+from jade_server.sound import CENTROID, FEATURES, LOUDNESS, LOUDNESS_STD, TEMPO, ZCR
 
 MOODS = ("chill", "energy", "focus", "melancholy", "party")
 DAYPARTS = ("morning", "afternoon", "evening", "night")
@@ -147,14 +147,21 @@ class Sounds:
     def __init__(self, sounds: dict[str, list[float]]) -> None:
         self.ids = list(sounds)
         self.index = {track_id: i for i, track_id in enumerate(self.ids)}
-        self.matrix = np.asarray([sounds[t] for t in self.ids], dtype=np.float32).reshape(len(self.ids), 23)
+        raw = np.asarray([sounds[t] for t in self.ids], dtype=np.float32).reshape(len(self.ids), FEATURES)
         if self.ids:
+            # Each number is measured against the library: 0 is the usual value, 1 a clearly high one.
+            spread = raw.std(axis=0)
+            self.matrix = np.clip((raw - raw.mean(axis=0)) / np.where(spread > 0, spread, 1), -3, 3)
             m = self.matrix
-            # Loud, bright, noisy and fast: what makes a song feel intense, each compared with the library.
-            raw = 0.45 * m[:, LOUDNESS] + 0.25 * m[:, CENTROID] + 0.15 * m[:, ZCR] + 0.15 * m[:, TEMPO]
-            self.energy = self._rank(raw)
-            self.tempo = self._rank(m[:, TEMPO])
-            self.steady = 1 - self._rank(m[:, LOUDNESS_STD])
+            # Loud, bright, noisy and fast: what makes a song feel intense.
+            self.energy = self._rank(
+                0.45 * m[:, LOUDNESS] + 0.25 * m[:, CENTROID] + 0.15 * m[:, ZCR] + 0.15 * m[:, TEMPO]
+            )
+            self.tempo = self._rank(raw[:, TEMPO])
+            # A song that keeps the same level throughout is easier to work to.
+            self.steady = 1 - self._rank(raw[:, LOUDNESS_STD])
+        else:
+            self.matrix = raw
 
     @staticmethod
     def _rank(values: np.ndarray) -> np.ndarray:

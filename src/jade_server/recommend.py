@@ -125,7 +125,7 @@ class Snapshot:
     # ListenBrainz: listeners and tags per recording, and songs of the library heard together.
     facts: dict[str, RecordingFact] = field(default_factory=dict)
     similar_tracks: dict[str, list[tuple[str, float]]] = field(default_factory=lambda: defaultdict(list))
-    # What analysed songs sound like: 23 numbers each (see `jade_server.sound`).
+    # What analysed songs sound like: 16 numbers each (see `jade_server.sound`).
     sounds: dict[str, list[float]] = field(default_factory=dict)
 
     def is_hidden(self, track: Track) -> bool:
