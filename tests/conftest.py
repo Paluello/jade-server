@@ -134,7 +134,12 @@ class FakeListenBrainz:
         self.popularity: dict[str, tuple[int, int]] = {}
         self.tags: dict[str, list[dict[str, Any]]] = {}
         self.similar_songs: dict[str, list[dict[str, Any]]] = {}
+        self.found: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.calls: list[str] = []
+
+    async def search_recordings(self, title: str, artist: str) -> list[dict[str, Any]]:
+        self.calls.append(f"search:{title}|{artist}")
+        return self.found.get((title, artist), [])
 
     async def similar_artists(self, artist_mbid: str, limit: int = 25) -> list[dict[str, Any]]:
         self.calls.append(artist_mbid)
@@ -380,6 +385,7 @@ def settings(dirs: dict[str, Path]) -> Settings:
         secret_key="test-secret-that-is-long-enough-for-hs256",
         jellyfin_api_key="key",
         profile_pause_seconds=0,
+        recording_search_pause_seconds=0,
         _env_file=None,
     )
 

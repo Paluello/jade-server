@@ -162,7 +162,7 @@ async def test_someone_without_plays_is_still_learning(ctx, library):
 
 
 async def test_similar_artists_fetched_for_top_artists_only(ctx, library):
-    assert ctx.listenbrainz.calls == [BATTIATO]
+    assert [c for c in ctx.listenbrainz.calls if ":" not in c] == [BATTIATO]
 
 
 def test_similar_from_radio_reads_nested_answers():

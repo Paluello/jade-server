@@ -21,6 +21,7 @@ from jade_server.db import make_engine, make_sessionmaker, run_migrations
 from jade_server.library import LibraryIndexer
 from jade_server.lyrics import LyricsKeeper
 from jade_server.routes import auth, catalog, library, lyrics, mixes, pairing, plays, requests, suggestions
+from jade_server.sound import SoundKeeper
 from jade_server.worker import Services, Worker
 
 
@@ -65,6 +66,8 @@ def create_app(
             else None
         )
         app.state.lyrics = keeper
+        sound = SoundKeeper(services) if settings.sound_enabled else None
+        app.state.sound = sound
         bridge = Bridge(settings) if settings.bridge_enabled and start_worker else None
         app.state.bridge = bridge
         if bridge:
@@ -75,6 +78,8 @@ def create_app(
             indexer.start()
             if keeper:
                 keeper.start()
+            if sound:
+                sound.start()
         try:
             yield
         finally:
@@ -92,6 +97,8 @@ def create_app(
             await indexer.stop()
             if keeper:
                 await keeper.stop()
+            if sound:
+                await sound.stop()
             await engine.dispose()
 
     app = FastAPI(title="Jade-Server", version=__version__, lifespan=lifespan)

@@ -108,6 +108,7 @@ async def test_health_says_how_much_is_linked(ctx):
         LibraryTrack(id="t4", name="Y", album="Vecchio", album_artist="Ignoto"),
     ]
     ctx.musicbrainz.profiles = {A1: {"name": "Battiato"}}
+    ctx.listenbrainz.popularity = {"rec-1": (5, 2), "rec-2": (5, 2)}
     empty = (await ctx.client.get("/api/v1/library/health", headers=headers)).json()
     assert empty["tracks"] == 0 and empty["indexedAt"] is None
 

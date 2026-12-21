@@ -10,13 +10,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta
+from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
 from jade_server.clients.jellyfin import JellyfinError
 from jade_server.clients.listenbrainz import SimilarUnavailable
 from jade_server.clients.musicbrainz import CatalogUnavailable, NotFound
+from jade_server.matching import artist_key, normal, same_artist
 from jade_server.models import (
     ArtistProfile,
     LibraryTrackRow,
@@ -82,6 +84,7 @@ class LibraryIndexer:
             await self.sync_user_stats()
             profiles = await self.fetch_artist_profiles()
             await self.fetch_similar_artists()
+            await self.resolve_recordings()
             await self.fetch_recording_facts()
             await self.fetch_similar_recordings()
             async with self.s.sessions() as session:
@@ -107,7 +110,7 @@ class LibraryIndexer:
                     "artists": t.artists,
                     "duration_seconds": t.duration_seconds,
                     "genres": t.genres,
-                    "recording_mbid": t.recording_mbid,
+                    "tagged_mbid": t.recording_mbid,
                     "artist_mbids": t.artist_mbids,
                     "album_artist_mbids": t.album_artist_mbids,
                     "release_group_mbid": t.release_group_mbid,
@@ -121,6 +124,11 @@ class LibraryIndexer:
                 continue
             statement = insert(LibraryTrackRow).values(rows)
             columns = {c: statement.excluded[c] for c in rows[0] if c != "id"}
+            # A song whose tags changed is checked again; the others keep the recording found for them.
+            same = LibraryTrackRow.tagged_mbid.is_not_distinct_from(statement.excluded.tagged_mbid)
+            columns["recording_mbid"] = case((same, LibraryTrackRow.recording_mbid), else_=None)
+            columns["recording_source"] = case((same, LibraryTrackRow.recording_source), else_=None)
+            columns["recording_checked_at"] = case((same, LibraryTrackRow.recording_checked_at), else_=None)
             async with self.s.sessions() as session:
                 await session.execute(statement.on_conflict_do_update(index_elements=["id"], set_=columns))
                 await session.commit()
@@ -231,6 +239,81 @@ class LibraryIndexer:
             done += 1
         return done
 
+    async def resolve_recordings(self) -> int:
+        """Finds the recording each song is. The id in the tags is often the id of the track on one
+        release, which ListenBrainz knows nothing about: it is kept only when ListenBrainz has listens
+        for it. The other songs, untagged ones too, are looked up by title and artist, and taken only on
+        an exact match of both. Songs not found are tried again after 60 days."""
+        client = self.s.listenbrainz
+        if client is None:
+            return 0
+        stale = self.s.clock() - timedelta(days=FACT_DAYS)
+        async with self.s.sessions() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(LibraryTrackRow).where(
+                            or_(
+                                LibraryTrackRow.recording_checked_at.is_(None),
+                                LibraryTrackRow.recording_mbid.is_(None)
+                                & (LibraryTrackRow.recording_checked_at < stale),
+                            )
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        if not rows:
+            return 0
+
+        async def keep(track_id: str, mbid: str | None, source: str | None) -> None:
+            async with self.s.sessions() as session:
+                await session.execute(
+                    update(LibraryTrackRow)
+                    .where(LibraryTrackRow.id == track_id)
+                    .values(recording_mbid=mbid, recording_source=source, recording_checked_at=self.s.clock())
+                )
+                await session.commit()
+
+        found = 0
+        known: dict[str, bool] = {}
+        tagged = sorted({r.tagged_mbid.lower() for r in rows if r.tagged_mbid})
+        for start in range(0, len(tagged), FACT_BATCH):
+            batch = tagged[start : start + FACT_BATCH]
+            try:
+                popularity = await client.recording_popularity(batch)
+            except SimilarUnavailable as error:
+                log.warning("ListenBrainz unavailable, recordings are checked next time: %s", error)
+                return found
+            known.update({m: popularity.get(m, (0, 0))[0] > 0 for m in batch})
+        search: list[LibraryTrackRow] = []
+        for row in rows:
+            tag = row.tagged_mbid.lower() if row.tagged_mbid else None
+            if tag and known.get(tag):
+                await keep(row.id, tag, "tag")
+                found += 1
+            else:
+                search.append(row)
+        searched = 0
+        for row in search[: self.s.settings.recording_search_per_run]:
+            artist = row.album_artist or next(iter(row.artists or []), "")
+            if not row.name or not artist:
+                await keep(row.id, None, None)
+                continue
+            try:
+                candidates = await client.search_recordings(row.name, artist)
+            except SimilarUnavailable as error:
+                log.warning("ListenBrainz search unavailable, recordings resume next time: %s", error)
+                break
+            mbid = pick_recording(candidates, row.name, [row.album_artist, *(row.artists or [])], row.album)
+            await keep(row.id, mbid, "search" if mbid else None)
+            found += 1 if mbid else 0
+            searched += 1
+            await self.sleep(self.s.settings.recording_search_pause_seconds)
+        log.info("recordings: %s songs checked, %s found, %s looked up by name", len(rows), found, searched)
+        return found
+
     async def fetch_recording_facts(self) -> int:
         """Popularity and tags (ListenBrainz) for the tagged songs of the library, a hundred at a time,
         every 60 days. Only recording ids are sent."""
@@ -325,6 +408,22 @@ class LibraryIndexer:
                 await session.commit()
             done += 1
         return done
+
+
+def pick_recording(
+    candidates: list[dict[str, Any]], title: str, artists: list[str | None], album: str | None
+) -> str | None:
+    """The candidate with exactly this title by one of these artists; the one on the same album first."""
+    wanted = normal(title)
+    keys = [artist_key(a) for a in artists if a]
+    good = [
+        c
+        for c in candidates
+        if wanted and normal(c["title"]) == wanted and any(same_artist(artist_key(c["artist"]), k) for k in keys)
+    ]
+    on_album = [c for c in good if album and normal(c["album"]) == normal(album)]
+    best = on_album or good
+    return best[0]["id"] if best else None
 
 
 async def last_indexed(session) -> datetime | None:

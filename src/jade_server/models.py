@@ -213,7 +213,13 @@ class LibraryTrackRow(Base):
     artists: Mapped[list[Any]] = mapped_column(default=list)
     duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     genres: Mapped[list[Any]] = mapped_column(default=list)
+    # The recording id as checked by the library index (see Library.resolve_recordings).
     recording_mbid: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The id written in the file's tags, as Jellyfin gives it: a recording or a track of a release.
+    tagged_mbid: Mapped[str | None] = mapped_column(String, nullable=True)
+    # "tag" or "search" once checked; None with a check date means not found.
+    recording_source: Mapped[str | None] = mapped_column(String, nullable=True)
+    recording_checked_at: Mapped[datetime | None] = mapped_column(nullable=True)
     artist_mbids: Mapped[list[Any]] = mapped_column(default=list)
     album_artist_mbids: Mapped[list[Any]] = mapped_column(default=list)
     release_group_mbid: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -321,6 +327,19 @@ class SimilarRecordingFetch(Base):
 
     mbid: Mapped[str] = mapped_column(String, primary_key=True)
     fetched_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class TrackSound(Base):
+    """What a song sounds like: the 16 numbers worked out from the audio file (None when the file could
+    not be read). Analysed again when the file moves or the analysis changes."""
+
+    __tablename__ = "track_sounds"
+
+    track_id: Mapped[str] = mapped_column(String, primary_key=True)
+    path: Mapped[str] = mapped_column(String)
+    features: Mapped[list[Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    analysed_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class Mix(Base):
