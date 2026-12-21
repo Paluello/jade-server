@@ -25,6 +25,8 @@ from datetime import datetime, timedelta, tzinfo
 from functools import lru_cache
 from typing import Any
 
+import numpy as np
+
 from jade_server.recommend import (
     Because,
     Snapshot,
@@ -37,6 +39,7 @@ from jade_server.recommend import (
     spread,
     top_artists,
 )
+from jade_server.sound import CENTROID, LOUDNESS, LOUDNESS_STD, TEMPO, ZCR
 
 MOODS = ("chill", "energy", "focus", "melancholy", "party")
 DAYPARTS = ("morning", "afternoon", "evening", "night")
@@ -116,11 +119,14 @@ MOOD_WORDS: dict[str, dict[str, float]] = {
 
 @dataclass
 class Feel:
-    """What a song is like, as far as tags can tell."""
+    """What a song is like: its genre family and moods from tags, and its intensity from the sound
+    when the file has been analysed."""
 
     family: str | None
     moods: dict[str, float]
     known: bool  # False when nothing at all is known: the song fits every mood a little.
+    # From 0 (the quietest songs of the library) to 1 (the most intense), when analysed.
+    energy: float | None = None
 
     def fit(self, mood: str | None) -> float:
         if mood is None:
@@ -129,8 +135,46 @@ class Feel:
 
     @property
     def intensity(self) -> float:
+        if self.energy is not None:
+            return 2 * self.energy - 1
         m = self.moods
         return m.get("energy", 0) + 0.6 * m.get("party", 0) - m.get("chill", 0) - 0.5 * m.get("melancholy", 0)
+
+
+class Sounds:
+    """The analysed songs as one table of numbers, to rank them and to find the ones that sound alike."""
+
+    def __init__(self, sounds: dict[str, list[float]]) -> None:
+        self.ids = list(sounds)
+        self.index = {track_id: i for i, track_id in enumerate(self.ids)}
+        self.matrix = np.asarray([sounds[t] for t in self.ids], dtype=np.float32).reshape(len(self.ids), 23)
+        if self.ids:
+            m = self.matrix
+            # Loud, bright, noisy and fast: what makes a song feel intense, each compared with the library.
+            raw = 0.45 * m[:, LOUDNESS] + 0.25 * m[:, CENTROID] + 0.15 * m[:, ZCR] + 0.15 * m[:, TEMPO]
+            self.energy = self._rank(raw)
+            self.tempo = self._rank(m[:, TEMPO])
+            self.steady = 1 - self._rank(m[:, LOUDNESS_STD])
+
+    @staticmethod
+    def _rank(values: np.ndarray) -> np.ndarray:
+        """Each value's place in the library, from 0 (lowest) to 1 (highest)."""
+        order = values.argsort().argsort().astype(np.float32)
+        return order / max(len(values) - 1, 1)
+
+    def nearest(self, track_id: str, count: int = 30) -> list[tuple[str, float]]:
+        """The songs that sound most like this one, as (track, closeness from 1 down to 0)."""
+        i = self.index.get(track_id)
+        if i is None or len(self.ids) < 2:
+            return []
+        distance = np.linalg.norm(self.matrix - self.matrix[i], axis=1)
+        distance[i] = np.inf
+        count = min(count, len(self.ids) - 1)
+        nearest = np.argpartition(distance, count - 1)[:count]
+        # How far "far" is depends on the library: a song at the median distance scores 0.
+        usual = float(np.median(distance[np.isfinite(distance)])) or 1.0
+        found = [(self.ids[j], max(0.0, 1 - float(distance[j]) / usual)) for j in nearest]
+        return sorted((f for f in found if f[1] > 0), key=lambda f: -f[1])
 
 
 @lru_cache(maxsize=20000)
@@ -154,6 +198,7 @@ class Feels:
         self.snap = snap
         self._cache: dict[str, Feel] = {}
         self._artist_tags: dict[str, set[str]] = {}
+        self.sounds = Sounds(snap.sounds)
 
     def tags(self, track: Track) -> dict[str, float]:
         """Tags from 0 to 1: the recording's own (ListenBrainz), then the artist's, then Jellyfin's genres."""
@@ -198,8 +243,27 @@ class Feels:
             for mood, value in FAMILY_MOODS[family].items():
                 moods[mood] = min(1.0, moods[mood] * (1 - share if worded else 1) + value * share)
         feel = Feel(family, dict(moods), known=bool(family or worded))
+        i = self.sounds.index.get(track_id)
+        if i is not None:
+            self._hear(feel, float(self.sounds.energy[i]), float(self.sounds.tempo[i]), float(self.sounds.steady[i]))
         self._cache[track_id] = feel
         return feel
+
+    @staticmethod
+    def _hear(feel: Feel, energy: float, tempo: float, steady: float) -> None:
+        """Corrects the moods with what the song sounds like. Sound says how intense a song is, not
+        whether it is happy or sad: melancholy still comes from tags, and is only toned down for loud songs."""
+        tags = feel.moods if feel.known else {}
+        calm = 1 - energy
+        feel.moods = {
+            "energy": 0.4 * tags.get("energy", energy) + 0.6 * energy,
+            "chill": 0.4 * tags.get("chill", calm) + 0.6 * calm,
+            "focus": 0.6 * tags.get("focus", 0.5 * calm) + 0.4 * calm * (0.5 + 0.5 * steady),
+            "party": 0.7 * tags.get("party", 0.6 * energy * tempo) + 0.3 * energy * (0.5 + 0.5 * tempo),
+            "melancholy": tags.get("melancholy", 0.0) * (1 - 0.5 * energy),
+        }
+        feel.energy = energy
+        feel.known = True
 
 
 # ----- time -----
@@ -277,6 +341,7 @@ class Engine:
         self.artist_likes = artist_affinity(self.snap)
         self._discovery: Pool | None = None
         self._best_known: dict[str, int] = {}
+        self._together: dict[str, Counter] | None = None
         self._family_share: dict[str, float] | None = None
 
     # -- what you know --
@@ -341,6 +406,21 @@ class Engine:
                     1.6 * score * value / top,
                     Because("similar_track", artist=origin.artist_name, track=origin.name),
                 )
+        # Songs that sound like the ones you love most.
+        for value, source in loved[:60]:
+            origin = snap.tracks[source]
+            for target, closeness in self.feels.sounds.nearest(source, 12):
+                if snap.tracks[target].artist_key != origin.artist_key:
+                    because = Because("sounds_like", artist=origin.artist_name, track=origin.name)
+                    add(target, 1.2 * closeness * value / top, because)
+        # Songs you played right after, or right before, the ones you love.
+        together = self.played_together()
+        for value, source in loved:
+            origin = snap.tracks[source]
+            for target, times in together.get(source, {}).items():
+                if times >= 2:
+                    because = Because("played_with", artist=origin.artist_name, track=origin.name)
+                    add(target, min(times, 5) / 5 * 1.4 * value / top, because)
         seeds = top_artists(snap)
         for artist, (score, because) in neighbours(snap, seeds).items():
             for track_id in snap.by_artist[artist]:
@@ -353,6 +433,25 @@ class Engine:
                 add(track_id, value, because)
         self._discovery = pool
         return pool
+
+    def played_together(self) -> dict[str, Counter]:
+        """Your own listening sessions: how many times two songs were played within three songs of each
+        other, with less than half an hour between one and the next. It never leaves the server."""
+        if self._together is None:
+            together: dict[str, Counter] = defaultdict(Counter)
+            session: list[tuple[str, datetime]] = []
+            for track_id, started, _ in self.snap.events:
+                if track_id not in self.snap.tracks:
+                    continue
+                if session and started - session[-1][1] > timedelta(minutes=30):
+                    session = []
+                for other, _ in session[-3:]:
+                    if other != track_id:
+                        together[other][track_id] += 1
+                        together[track_id][other] += 1
+                session.append((track_id, started))
+            self._together = together
+        return self._together
 
     def family_share(self) -> dict[str, float]:
         """How your listening splits across genre families, from 0 to 1."""
@@ -444,7 +543,26 @@ class Engine:
         # Every third song goes to the way down, so the peak sits at about two thirds.
         down = rest[::3]
         up = [p for i, p in enumerate(rest) if i % 3]
-        return spread(self.snap, [opener, *up, *reversed(down)])
+        return self.apart(spread(self.snap, [opener, *up, *reversed(down)]))
+
+    def apart(self, picks: list[tuple[str, Because]]) -> list[tuple[str, Because]]:
+        """Spreading leaves an artist's last songs together at the end when there were many: each is
+        moved to the nearest earlier place between two other artists."""
+        artist = lambda p: self.snap.tracks[p[0]].artist_key  # noqa: E731
+        out = list(picks)
+        i = len(out) - 1
+        while i > 1:
+            moved = False
+            if artist(out[i]) == artist(out[i - 1]):
+                for j in range(i - 2, 0, -1):
+                    if artist(out[j]) != artist(out[i]) and artist(out[j - 1]) != artist(out[i]):
+                        out.insert(j, out.pop(i))
+                        moved = True
+                        break
+            # After a move another song sits at this place: look at it again.
+            if not moved:
+                i -= 1
+        return out
 
     # ----- the mixes -----
 

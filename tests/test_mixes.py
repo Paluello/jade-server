@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -245,3 +246,138 @@ async def test_with_no_plays_the_mix_of_the_day_says_it_is_learning(ctx):
     assert [(m["kind"], m["status"], m["trackCount"]) for m in found] == [("today", "learning", 0)]
     answer = await ctx.client.post("/api/v1/mixes", json={"mood": "chill"}, headers=headers)
     assert answer.status_code == 409
+
+
+# ----- sound -----
+
+
+def sound(energy: float, tempo: float = 0.0, shade: float = 0.0) -> list[float]:
+    """23 numbers as bliss gives them: tempo, then timbre, loudness and notes. `energy` drives the loud
+    and bright ones; `shade` moves the notes, to make groups of songs that sound alike."""
+    return [tempo, energy, energy, 0.0, energy, 0.0, 0.0, 0.0, energy, -energy, *([shade] * 13)]
+
+
+async def test_analysis_goes_most_played_first_and_survives_bad_files(ctx, home, dirs):
+    from jade_server.sound import SoundKeeper, summary
+
+    music = dirs["music"]
+    ctx.jellyfin.tracks = [replace(t, path=f"/media/musica/{t.album_artist}/{t.id}.flac") for t in ctx.jellyfin.tracks]
+    for track in ctx.jellyfin.tracks:
+        (music / track.album_artist).mkdir(parents=True, exist_ok=True)
+        if track.id != "d20":
+            (music / track.album_artist / f"{track.id}.flac").write_bytes(b"x")
+    await ctx.app.state.indexer.sync_library()
+    asked: list[list[str]] = []
+
+    async def analyze(paths: list[str]):
+        asked.append(paths)
+        return {p: (None if p.endswith("d19.flac") else sound(0.1)) for p in paths}
+
+    keeper = SoundKeeper(ctx.app.state.services, analyze)
+
+    async def no_sleep(_seconds):
+        return None
+
+    keeper.sleep = no_sleep
+    assert await keeper.run_once(limit=20) == {"analysed": 20, "failed": 0}
+    assert asked[0][0].endswith("a1.flac"), "the most played song comes first"
+    assert all(p.startswith(str(music)) for p in asked[0]), "Jellyfin's paths become the server's own"
+    result = await keeper.run_once()
+    assert result == {"analysed": 58, "failed": 2}
+    assert await keeper.run_once() == {"analysed": 0, "failed": 0}, "nothing is analysed twice"
+    async with ctx.app.state.services.sessions() as session:
+        assert await summary(session) == {"tracks": 80, "analysed": 78, "unreadable": 2}
+    body = (await ctx.client.get("/api/v1/library/sound", headers=home)).json()
+    assert body["analysed"] == 78 and body["running"] is False
+
+    async def crashed(paths: list[str]):
+        return {}
+
+    ctx.jellyfin.tracks[0] = replace(ctx.jellyfin.tracks[0], path="/media/musica/Franco Battiato/a2.flac")
+    await ctx.app.state.indexer.sync_library()
+    keeper.analyze = crashed
+    assert await keeper.run_once() == {"analysed": 0, "failed": 0}
+    keeper.analyze = analyze
+    assert (await keeper.run_once())["analysed"] == 1, "a moved file is analysed again, and a crash is retried"
+
+
+async def test_the_worker_reads_real_files_and_reports_broken_ones(tmp_path):
+    from jade_server.sound import FEATURES, analyze_in_process
+    from tests.conftest import FIXTURES
+
+    broken = tmp_path / "broken.flac"
+    broken.write_bytes(b"not audio")
+    good = str(FIXTURES / "track.flac")
+    found = await analyze_in_process([good, str(broken), str(FIXTURES / "track.mp3")])
+    assert len(found[good]) == FEATURES and all(-1 <= x <= 1 for x in found[good])
+    assert found[str(broken)] is None
+    assert len(found[str(FIXTURES / "track.mp3")]) == FEATURES
+
+
+async def test_sound_changes_moods_order_and_discovery(ctx, home):
+    from jade_server.mixes import Engine, Feels, When
+    from jade_server.models import TrackSound
+    from jade_server.recommend import load_snapshot
+
+    async with ctx.app.state.services.sessions() as session:
+        for track in ctx.jellyfin.tracks:
+            i = int(track.id[1:])
+            if track.id[0] == "c":  # metal: loud, except two quiet songs
+                values = sound(-0.8 if i > 18 else 0.8, 0.6, shade=0.9)
+            elif track.id[0] == "d":  # ambient: quiet, and d1-d3 sound like Battiato's first song
+                values = sound(-0.25, 0.0, shade=0.5) if i <= 3 else sound(-0.9, -0.5, shade=-0.9)
+            elif track.id == "a1":
+                values = sound(-0.2, 0.0, shade=0.5)
+            else:
+                values = sound(-0.1 + i / 100, 0.0, shade=0.0 if track.id[0] == "a" else 0.2)
+            session.add(TrackSound(track_id=track.id, path="x", features=values, analysed_at=ctx.clock()))
+        await session.commit()
+        snap = await load_snapshot(session, "u-mattia", ctx.clock())
+    feels = Feels(snap)
+    assert feels.of("c1").energy > 0.7 > 0.3 > feels.of("d5").energy
+    assert feels.of("c20").fit("energy") < feels.of("c1").fit("energy"), "a quiet song of a loud genre is heard"
+    assert feels.of("c20").fit("chill") > feels.of("c1").fit("chill")
+    assert feels.of("a1").fit("melancholy") > feels.of("c1").fit("melancholy"), "sadness still comes from tags"
+    near = [t for t, _ in feels.sounds.nearest("a1", 3)]
+    assert set(near) == {"d1", "d2", "d3"}
+
+    from datetime import UTC
+
+    engine = Engine(snap, When(ctx.clock(), UTC))
+    found = engine.discovery()
+    assert found["d1"][1].json() == {"kind": "sounds_like", "artist": "Franco Battiato", "track": "Franco Battiato 1"}
+    import random
+
+    picks = engine.order(engine.pick(engine.known(), found, 24, 0.5, random.Random(3)))
+    levels = [feels.of(t).intensity for t, _ in picks[1:]]
+    peak = levels.index(max(levels))
+    assert len(levels) * 0.3 < peak < len(levels) * 0.95, "intensity climbs, then comes down"
+    assert levels[-1] < max(levels) - 0.3
+
+    answer = await ctx.client.post("/api/v1/mixes", json={"mood": "chill", "minutes": 30}, headers=home)
+    assert "c1" not in [t["trackId"] for t in answer.json()["tracks"]]
+
+
+async def test_songs_played_one_after_the_other_go_together(ctx, home):
+    from datetime import UTC
+
+    from jade_server.mixes import Engine, When
+    from jade_server.recommend import load_snapshot
+
+    start = ctx.clock() - timedelta(days=3)
+    plays = []
+    for day in range(3):
+        for n, track_id in enumerate(("a1", "d7")):
+            plays.append(
+                {
+                    "trackId": track_id,
+                    "startedAt": (start + timedelta(days=day, minutes=4 * n)).isoformat() + "Z",
+                    "secondsPlayed": 200,
+                    "durationSeconds": 200,
+                }
+            )
+    await ctx.client.post("/api/v1/plays", json=plays, headers=home)
+    async with ctx.app.state.services.sessions() as session:
+        snap = await load_snapshot(session, "u-mattia", ctx.clock())
+    engine = Engine(snap, When(ctx.clock(), UTC))
+    assert engine.played_together()["a1"]["d7"] == 3

@@ -168,3 +168,12 @@ async def restore_from_trash(body: RestoreBody, request: Request, user: UserDep)
         raise api_error(error.status, error.code, error.message) from error
     await _after_change(request)
     return {"restored": folder}
+
+
+@router.get("/library/sound")
+async def library_sound(request: Request, session: SessionDep, user: UserDep) -> dict:
+    """How far the analysis of the audio files has got: mixes use what a song sounds like once it is analysed."""
+    from jade_server.sound import summary
+
+    keeper = getattr(request.app.state, "sound", None)
+    return {**await summary(session), "enabled": keeper is not None, "running": bool(keeper and keeper.running)}

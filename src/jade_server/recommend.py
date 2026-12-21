@@ -33,6 +33,7 @@ from jade_server.models import (
     RecordingFact,
     SimilarArtist,
     SimilarRecording,
+    TrackSound,
     UserTrackStat,
 )
 from jade_server.routes.plays import grade
@@ -77,7 +78,7 @@ class Because:
     """Why a song is suggested. The app turns it into a sentence."""
 
     # top, favorite, similar, related, tags, genre, rediscover, same_artist, seed, and for mixes:
-    # similar_track, more_from, popular, time_of_day, mood, on_repeat, top_genre
+    # similar_track, sounds_like, played_with, more_from, time_of_day, mood, on_repeat, top_genre
     kind: str
     artist: str | None = None
     tag: str | None = None
@@ -124,6 +125,8 @@ class Snapshot:
     # ListenBrainz: listeners and tags per recording, and songs of the library heard together.
     facts: dict[str, RecordingFact] = field(default_factory=dict)
     similar_tracks: dict[str, list[tuple[str, float]]] = field(default_factory=lambda: defaultdict(list))
+    # What analysed songs sound like: 23 numbers each (see `jade_server.sound`).
+    sounds: dict[str, list[float]] = field(default_factory=dict)
 
     def is_hidden(self, track: Track) -> bool:
         return (
@@ -196,6 +199,10 @@ async def load_snapshot(session: AsyncSession, user_id: str, now: datetime) -> S
             snap.similar[sim.artist_mbid].append((sim.similar_mbid, sim.score))
     for item in await session.scalars(select(HiddenItem).where(HiddenItem.user_id == user_id)):
         snap.hidden.add((item.kind, item.key))
+
+    for sound in await session.scalars(select(TrackSound).where(TrackSound.features.is_not(None))):
+        if sound.track_id in snap.tracks:
+            snap.sounds[sound.track_id] = sound.features
 
     by_recording: dict[str, list[str]] = defaultdict(list)
     for track in snap.tracks.values():

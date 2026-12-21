@@ -323,6 +323,18 @@ class SimilarRecordingFetch(Base):
     fetched_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class TrackSound(Base):
+    """What a song sounds like: the 23 numbers bliss computes from the audio file (None when the file
+    could not be read). Analysed again when the file moves."""
+
+    __tablename__ = "track_sounds"
+
+    track_id: Mapped[str] = mapped_column(String, primary_key=True)
+    path: Mapped[str] = mapped_column(String)
+    features: Mapped[list[Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    analysed_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class Mix(Base):
     """A playlist made for one person. It stays the same until it expires; old ones are kept a month,
     so the server remembers what it already proposed."""
