@@ -126,7 +126,9 @@ def track_from_item(item: dict) -> LibraryTrack:
         artists=list(item.get("Artists") or []),
         duration_seconds=ticks / 10_000_000 if ticks else None,
         genres=list(item.get("Genres") or []),
-        recording_mbid=_mbid(ids.get("MusicBrainzTrack")),
+        # "MusicBrainzTrack" is often the id of the track on one release, not of the recording: the
+        # library index checks it before using it.
+        recording_mbid=_mbid(ids.get("MusicBrainzRecording")) or _mbid(ids.get("MusicBrainzTrack")),
         artist_mbids=_mbids(ids.get("MusicBrainzArtist")),
         album_artist_mbids=_mbids(ids.get("MusicBrainzAlbumArtist")),
         release_group_mbid=_mbid(ids.get("MusicBrainzReleaseGroup")),

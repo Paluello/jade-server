@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     )
     # How many songs per person are asked for similar songs at each library index (one call each).
     similar_recordings_per_run: int = 300
+    # Songs whose tagged id is not a recording are looked up by title and artist, this many per index
+    # run, with this pause between two.
+    recording_search_per_run: int = 4000
+    recording_search_pause_seconds: float = 1.0
 
     # Sound: the audio files are analysed on this machine, slowly, to know what songs sound like (how
     # intense, which ones sound alike). Nothing is sent anywhere. One low-priority process, a few songs

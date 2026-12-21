@@ -137,7 +137,7 @@ I mix sono playlist che il server prepara per ogni persona. Ognuno ha un nome, u
 
 **Indirizzi.** `GET /api/v1/mixes` (elenco nell'ordine della Home, il primo è quello di oggi; `lang=it|en`, `tzOffset` in minuti o `tz`), `GET /api/v1/mixes/{id}` (i brani, ognuno con il suo perché), `POST /api/v1/mixes/{id}/refresh` ("Altri brani"), `POST /api/v1/mixes` (`mood`, `seed`, `minutes`), `DELETE /api/v1/mixes/{id}`, `GET /api/v1/mixes/options`. `POST /api/v1/plays` accetta `context` (`mix:<id>`, `album:<id>`, `playlist:<id>`, `radio:<id>`, `shuffle`, `search`).
 
-**Cosa esce dal server.** Solo identificativi MusicBrainz di brani e artisti, verso ListenBrainz, per chiedere popolarità, tag e brani simili. Mai chi ascolta cosa. I brani simili vengono da un servizio sperimentale di ListenBrainz: se cambia, i mix continuano con gli artisti simili; il nome dell'algoritmo si imposta con `JADE_LISTENBRAINZ_RECORDINGS_ALGORITHM`. `JADE_TIMEZONE` (di base `Europe/Rome`) serve quando l'app non dice il suo fuso.
+**Cosa esce dal server.** Verso ListenBrainz vanno identificativi MusicBrainz di brani e artisti, per chiedere popolarità, tag e brani simili, e titolo e artista dei brani di cui non si conosce la registrazione, per trovarla. Mai chi ascolta cosa. L'identificativo scritto nei file spesso è quello della traccia su un disco e non della registrazione: Jade-Server lo usa solo se ListenBrainz lo conosce, altrimenti cerca il brano per titolo e artista e lo prende solo se coincidono tutti e due (un brano al secondo, una volta sola; `GET /api/v1/library/health` dice quanti ne ha riconosciuti). I brani simili vengono da un servizio sperimentale di ListenBrainz: se cambia, i mix continuano con gli artisti simili; il nome dell'algoritmo si imposta con `JADE_LISTENBRAINZ_RECORDINGS_ALGORITHM`. `JADE_TIMEZONE` (di base `Europe/Rome`) serve quando l'app non dice il suo fuso.
 
 ## Suggerimenti
 
@@ -149,7 +149,7 @@ Jade-Server impara dai tuoi ascolti (quelli che l'app manda e i contatori di Jel
 - Artisti vicini vuol dire: ascoltati insieme da altre persone (ListenBrainz), collegati su MusicBrainz (membri, collaborazioni) o con tag e generi in comune.
 - I brani saltati due volte non tornano (un brano lasciato nei primi 10 secondi conta mezzo salto), e dall'app puoi dire "Non mi interessa" a un brano, un album o un artista.
 
-**Privacy.** La cronologia d'ascolto non lascia mai il server. Ogni 6 ore Jade-Server legge la libreria da Jellyfin e chiede a MusicBrainz e ListenBrainz informazioni sugli artisti, mandando solo l'identificativo MusicBrainz dell'artista. Con `JADE_LISTENBRAINZ_ENABLED=false` non contatta nemmeno ListenBrainz.
+**Privacy.** La cronologia d'ascolto non lascia mai il server. Ogni 6 ore Jade-Server legge la libreria da Jellyfin e chiede a MusicBrainz e ListenBrainz informazioni sugli artisti, mandando l'identificativo MusicBrainz dell'artista e, per riconoscere i brani, titolo e artista. Con `JADE_LISTENBRAINZ_ENABLED=false` non contatta nemmeno ListenBrainz.
 
 I collegamenti funzionano con i brani che hanno gli ID MusicBrainz nei tag (gli album arrivati da Jade-Server li hanno; per gli altri c'è [Picard](https://picard.musicbrainz.org)). Senza ID restano i generi di Jellyfin. `GET /api/v1/library/health` dice quanta parte della libreria è collegata.
 

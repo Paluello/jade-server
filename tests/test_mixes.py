@@ -52,6 +52,13 @@ async def home(ctx):
         C: {"name": "Metallica", "tags": [{"name": "thrash metal", "count": 9}]},
         D: {"name": "Brian Eno", "tags": [{"name": "ambient", "count": 9}]},
     }
+    # Lucio Dalla's ids are recordings ListenBrainz knows; the others are found by title and artist.
+    ctx.listenbrainz.found = {
+        (t.name, t.album_artist): [
+            {"id": t.recording_mbid, "title": t.name, "artist": t.album_artist, "album": t.album}
+        ]
+        for t in ctx.jellyfin.tracks
+    }
     ctx.listenbrainz.popularity = {rec("b", i): (1000 * i, 100 * i) for i in range(1, 21)}
     ctx.listenbrainz.tags = {rec("a", 1): [{"name": "melancholic", "count": 10}]}
     ctx.listenbrainz.similar_songs = {
@@ -131,6 +138,62 @@ async def test_the_index_learns_about_songs(ctx, home):
     calls = len(ctx.listenbrainz.calls)
     await ctx.app.state.indexer.run_once()
     assert len(ctx.listenbrainz.calls) == calls, "nothing is asked twice within two months"
+
+
+async def test_the_id_in_the_tags_is_checked_before_it_is_used(ctx):
+    from sqlalchemy import select
+
+    from jade_server.library import pick_recording
+    from jade_server.models import LibraryTrackRow
+
+    ctx.jellyfin.tracks = songs("a", "Rino Gaetano", A, 3, ("Cantautori",)) + [
+        LibraryTrack(id="u1", name="Senza tag", album="Album", album_artist="Lucio Corsi", artists=["Lucio Corsi"])
+    ]
+    ctx.listenbrainz.popularity = {rec("a", 1): (50, 9)}
+    ctx.listenbrainz.found = {
+        ("Rino Gaetano 2", "Rino Gaetano"): [
+            {"id": "wrong", "title": "Rino Gaetano 2 (live)", "artist": "Rino Gaetano", "album": "Dal vivo"},
+            {"id": "right", "title": "rino gaetano 2", "artist": "Rino Gaetano & Amici", "album": "Album Rino Gaetano"},
+        ],
+        ("Senza tag", "Lucio Corsi"): [{"id": "found", "title": "Senza tag", "artist": "Lucio Corsi", "album": "X"}],
+    }
+    await ctx.login()
+    await ctx.app.state.indexer.run_once()
+
+    async def rows():
+        async with ctx.app.state.services.sessions() as session:
+            return {r.id: r for r in await session.scalars(select(LibraryTrackRow))}
+
+    got = await rows()
+    assert (got["a1"].recording_mbid, got["a1"].recording_source) == (rec("a", 1), "tag")
+    assert (got["a2"].recording_mbid, got["a2"].recording_source) == ("right", "search")
+    assert got["a3"].recording_mbid is None and got["a3"].recording_checked_at is not None
+    assert (got["u1"].recording_mbid, got["u1"].recording_source) == ("found", "search")
+    assert got["a3"].tagged_mbid == rec("a", 3)
+
+    searches = [c for c in ctx.listenbrainz.calls if c.startswith("search:")]
+    await ctx.app.state.indexer.run_once()
+    assert [c for c in ctx.listenbrainz.calls if c.startswith("search:")] == searches, "not asked again"
+    assert (await rows())["a2"].recording_mbid == "right", "a new index keeps what was found"
+    ctx.clock.advance(days=61)
+    await ctx.app.state.indexer.run_once()
+    assert len([c for c in ctx.listenbrainz.calls if c.startswith("search:")]) == len(searches) + 1
+
+    assert (
+        pick_recording(
+            [{"id": "x", "title": "He Said", "artist": "The Beatles", "album": ""}], "She Said", ["Beatles"], None
+        )
+        is None
+    )
+    assert (
+        pick_recording(
+            [{"id": "x", "title": "Michele ’o pazzo", "artist": "Rino Gaetano", "album": ""}],
+            "Michele 'o pazzo",
+            [None, "rino gaetano"],
+            None,
+        )
+        == "x"
+    )
 
 
 async def test_mixes_have_an_order_a_name_and_stay_the_same(ctx, home):

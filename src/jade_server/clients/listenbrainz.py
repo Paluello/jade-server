@@ -179,6 +179,24 @@ class ListenBrainzClient:
         )
         return similar_recordings_from(mbid, data)
 
+    async def search_recordings(self, title: str, artist: str) -> list[dict[str, Any]]:
+        """Recordings matching a title and an artist, best first: [{"id", "title", "artist", "album"}]."""
+        if not self.labs_url:
+            return []
+        data = await self._json(
+            "GET", f"{self.labs_url}/recording-search/json", params={"query": f"{title} {artist}".strip()}
+        )
+        return [
+            {
+                "id": str(item["recording_mbid"]).lower(),
+                "title": str(item.get("recording_name") or ""),
+                "artist": str(item.get("artist_credit_name") or ""),
+                "album": str(item.get("release_name") or ""),
+            }
+            for item in (data if isinstance(data, list) else [])
+            if isinstance(item, dict) and item.get("recording_mbid")
+        ]
+
 
 def popularity_from(data: Any) -> dict[str, tuple[int, int]]:
     found: dict[str, tuple[int, int]] = {}
