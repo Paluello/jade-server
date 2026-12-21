@@ -14,6 +14,14 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="JADE_", env_file=".env", extra="ignore")
 
     jellyfin_url: str = "http://jellyfin:8096"
+
+    # The port this server listens on (inside the container).
+    port: int = 8484
+    # Bridge: the app reaches this server and Jellyfin from outside the house through iroh, with
+    # nothing to open on the router. Off with JADE_BRIDGE_ENABLED=false. JADE_BRIDGE_RELAY: a relay
+    # of your own instead of n0's free public ones.
+    bridge_enabled: bool = True
+    bridge_relay: str = ""
     jellyfin_api_key: str = ""
 
     music_dir: Path

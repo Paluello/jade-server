@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
 from jade_server import __version__
+from jade_server.bridge import Bridge
 from jade_server.clients.jellyfin import JellyfinClient
 from jade_server.clients.listenbrainz import ListenBrainzClient
 from jade_server.clients.lrclib import LrclibClient
@@ -64,6 +65,11 @@ def create_app(
             else None
         )
         app.state.lyrics = keeper
+        bridge = Bridge(settings) if settings.bridge_enabled and start_worker else None
+        app.state.bridge = bridge
+        if bridge:
+            # In the background: reaching a relay can take a few seconds, the API is ready at once.
+            app.state.bridge_task = asyncio.create_task(bridge.start())
         if start_worker:
             worker.start()
             indexer.start()
@@ -80,6 +86,8 @@ def create_app(
                         await task
                     except (asyncio.CancelledError, Exception):  # noqa: BLE001 - shutting down
                         pass
+            if bridge:
+                await bridge.stop()
             await worker.stop()
             await indexer.stop()
             if keeper:
@@ -102,4 +110,5 @@ def main() -> None:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    uvicorn.run(create_app(), host="0.0.0.0", port=8484, proxy_headers=True)
+    settings = Settings()
+    uvicorn.run(create_app(settings), host="0.0.0.0", port=settings.port, proxy_headers=True)
