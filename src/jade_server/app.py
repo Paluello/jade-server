@@ -19,7 +19,7 @@ from jade_server.config import Settings
 from jade_server.db import make_engine, make_sessionmaker, run_migrations
 from jade_server.library import LibraryIndexer
 from jade_server.lyrics import LyricsKeeper
-from jade_server.routes import auth, catalog, library, lyrics, plays, requests, suggestions
+from jade_server.routes import auth, catalog, library, lyrics, mixes, plays, requests, suggestions
 from jade_server.worker import Services, Worker
 
 
@@ -93,7 +93,7 @@ def create_app(
         detail = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
         return JSONResponse(status_code=exc.status_code, content={"error": detail})
 
-    for module in (auth, catalog, requests, plays, library, suggestions, lyrics):
+    for module in (auth, catalog, requests, plays, library, suggestions, mixes, lyrics):
         app.include_router(module.router, prefix="/api/v1")
     return app
 

@@ -30,10 +30,12 @@ from jade_server.models import (
     HiddenItem,
     LibraryTrackRow,
     Play,
+    RecordingFact,
     SimilarArtist,
+    SimilarRecording,
     UserTrackStat,
 )
-from jade_server.routes.plays import is_counted
+from jade_server.routes.plays import grade
 
 HALF_LIFE_DAYS = 60
 SKIP_WINDOW_DAYS = 90
@@ -48,6 +50,11 @@ WEIGHT_SIMILAR = 1.0
 WEIGHT_RELATION_CLOSE = 0.8
 WEIGHT_RELATION = 0.5
 WEIGHT_TAGS = 0.6
+# A song you went looking for says more about you than one that came up by itself.
+CHOSEN_CONTEXTS = ("search", "album", "playlist")
+WEIGHT_CHOSEN = 1.25
+# A song left in its first seconds counts as half a skip.
+BOUNCE_AS_SKIP = 0.5
 CLOSE_RELATIONS = {"member of band", "subgroup", "collaboration", "is person", "artistic director"}
 
 
@@ -69,11 +76,16 @@ def artist_key_of(row: LibraryTrackRow) -> tuple[str, str]:
 class Because:
     """Why a song is suggested. The app turns it into a sentence."""
 
-    kind: str  # top, favorite, similar, related, tags, genre, rediscover, same_artist, seed
+    # top, favorite, similar, related, tags, genre, rediscover, same_artist, seed, and for mixes:
+    # similar_track, more_from, popular, time_of_day, mood, on_repeat, top_genre
+    kind: str
     artist: str | None = None
     tag: str | None = None
     months: int | None = None
     relation: str | None = None
+    track: str | None = None
+    mood: str | None = None
+    daypart: str | None = None
 
     def json(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -88,6 +100,8 @@ class Track:
     artist_key: str
     artist_name: str
     genres: list[str]
+    recording_mbid: str | None = None
+    duration_seconds: float | None = None
 
 
 @dataclass
@@ -103,6 +117,13 @@ class Snapshot:
     profiles: dict[str, ArtistProfile] = field(default_factory=dict)
     similar: dict[str, list[tuple[str, float]]] = field(default_factory=lambda: defaultdict(list))
     hidden: set[tuple[str, str]] = field(default_factory=set)
+    # Plays heard through, oldest first: (track, when, where it was playing from).
+    events: list[tuple[str, datetime, str | None]] = field(default_factory=list)
+    # Plays ever, as Jellyfin counts them (every app) or as Jade sent them, whichever is higher.
+    play_counts: Counter = field(default_factory=Counter)
+    # ListenBrainz: listeners and tags per recording, and songs of the library heard together.
+    facts: dict[str, RecordingFact] = field(default_factory=dict)
+    similar_tracks: dict[str, list[tuple[str, float]]] = field(default_factory=lambda: defaultdict(list))
 
     def is_hidden(self, track: Track) -> bool:
         return (
@@ -121,7 +142,17 @@ async def load_snapshot(session: AsyncSession, user_id: str, now: datetime) -> S
     snap = Snapshot()
     for row in await session.scalars(select(LibraryTrackRow)):
         key, name = artist_key_of(row)
-        snap.tracks[row.id] = Track(row.id, row.name, row.album_id, row.album, key, name, row.genres or [])
+        snap.tracks[row.id] = Track(
+            row.id,
+            row.name,
+            row.album_id,
+            row.album,
+            key,
+            name,
+            row.genres or [],
+            row.recording_mbid.lower() if row.recording_mbid else None,
+            row.duration_seconds,
+        )
         snap.by_artist[key].append(row.id)
         snap.artist_names.setdefault(key, name)
 
@@ -129,6 +160,7 @@ async def load_snapshot(session: AsyncSession, user_id: str, now: datetime) -> S
     for stat in await session.scalars(select(UserTrackStat).where(UserTrackStat.user_id == user_id)):
         if stat.play_count:
             weight[stat.track_id] += math.log1p(stat.play_count)
+            snap.play_counts[stat.track_id] = stat.play_count
         if stat.is_favorite:
             snap.favorites.add(stat.track_id)
             weight[stat.track_id] += 2.0
@@ -136,16 +168,22 @@ async def load_snapshot(session: AsyncSession, user_id: str, now: datetime) -> S
             snap.last_played[stat.track_id] = stat.last_played_at
 
     skip_since = now - timedelta(days=SKIP_WINDOW_DAYS)
-    for play in await session.scalars(select(Play).where(Play.user_id == user_id)):
+    plays = await session.scalars(select(Play).where(Play.user_id == user_id).order_by(Play.started_at))
+    for play in plays:
         previous = snap.last_played.get(play.track_id)
         if previous is None or play.started_at > previous:
             snap.last_played[play.track_id] = play.started_at
-        if play.skipped and play.started_at >= skip_since:
-            snap.skips[play.track_id] += 1
-        elif is_counted(play.seconds_played, play.duration_seconds):
+        how = grade(play.seconds_played, play.duration_seconds, play.skipped)
+        if how == "full":
             snap.plays[play.track_id] += 1
+            snap.events.append((play.track_id, play.started_at, play.context))
             age = max((now - play.started_at).total_seconds() / 86400, 0)
-            weight[play.track_id] += 0.5 ** (age / HALF_LIFE_DAYS)
+            chosen = (play.context or "").split(":")[0] in CHOSEN_CONTEXTS
+            weight[play.track_id] += 0.5 ** (age / HALF_LIFE_DAYS) * (WEIGHT_CHOSEN if chosen else 1.0)
+        elif play.skipped and play.started_at >= skip_since:
+            snap.skips[play.track_id] += BOUNCE_AS_SKIP if how == "bounce" else 1
+    for track_id, count in snap.plays.items():
+        snap.play_counts[track_id] = max(snap.play_counts[track_id], count)
     for track_id, skips in snap.skips.items():
         weight[track_id] -= 0.7 * min(skips, 3)
     snap.affinity = {t: w for t, w in weight.items() if t in snap.tracks}
@@ -158,6 +196,19 @@ async def load_snapshot(session: AsyncSession, user_id: str, now: datetime) -> S
             snap.similar[sim.artist_mbid].append((sim.similar_mbid, sim.score))
     for item in await session.scalars(select(HiddenItem).where(HiddenItem.user_id == user_id)):
         snap.hidden.add((item.kind, item.key))
+
+    by_recording: dict[str, list[str]] = defaultdict(list)
+    for track in snap.tracks.values():
+        if track.recording_mbid:
+            by_recording[track.recording_mbid].append(track.id)
+    if by_recording:
+        for fact in await session.scalars(select(RecordingFact)):
+            if fact.mbid in by_recording:
+                snap.facts[fact.mbid] = fact
+        for sim in await session.scalars(select(SimilarRecording)):
+            for source in by_recording.get(sim.mbid, []):
+                for target in by_recording.get(sim.similar_mbid, []):
+                    snap.similar_tracks[source].append((target, sim.score))
     return snap
 
 
