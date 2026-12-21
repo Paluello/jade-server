@@ -43,14 +43,19 @@ async def analyze_in_process(paths: list[str]) -> dict[str, list[float] | None]:
         "jade_server.sound_worker",
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
     )
     try:
-        out, _ = await asyncio.wait_for(process.communicate(json.dumps(paths).encode()), BATCH_TIMEOUT_SECONDS)
+        out, err = await asyncio.wait_for(process.communicate(json.dumps(paths).encode()), BATCH_TIMEOUT_SECONDS)
     except TimeoutError:
         process.kill()
         await process.wait()
+        log.warning("sound analysis: a batch of %s songs took too long and was stopped", len(paths))
         return {}
+    if process.returncode:
+        # Said out loud: a worker that dies on every batch would otherwise look like "nothing to do".
+        why = err.decode(errors="replace").strip()[-600:]
+        log.warning("sound analysis: the worker ended with code %s: %s", process.returncode, why)
     found: dict[str, list[float] | None] = {}
     for line in out.decode(errors="replace").splitlines():
         try:
