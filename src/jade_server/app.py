@@ -20,7 +20,7 @@ from jade_server.config import Settings
 from jade_server.db import make_engine, make_sessionmaker, run_migrations
 from jade_server.library import LibraryIndexer
 from jade_server.lyrics import LyricsKeeper
-from jade_server.routes import auth, catalog, library, lyrics, plays, requests, suggestions
+from jade_server.routes import auth, catalog, library, lyrics, pairing, plays, requests, suggestions
 from jade_server.worker import Services, Worker
 
 
@@ -103,6 +103,7 @@ def create_app(
 
     for module in (auth, catalog, requests, plays, library, suggestions, lyrics):
         app.include_router(module.router, prefix="/api/v1")
+    app.include_router(pairing.router)
     return app
 
 

@@ -73,3 +73,35 @@ async def test_identity_survives_a_restart(tmp_path):
     assert first.secret_key == second.secret_key
     assert first.token == second.token
     assert (tmp_path / "data" / "bridge.json").stat().st_mode & 0o777 == 0o600
+
+
+async def test_pair_code_gives_the_token_once(bridge):
+    code = bridge.new_pair_code()
+    link = bridge.pair_link(code)
+    assert link.startswith("jade://pair?t=") and "c=" in link
+    client, connection = await connect(bridge)
+    for expected in (True, False):
+        stream = await connection.open_bi()
+        await stream.send().write_all(encode_frame({"token": code.lower(), "target": "pair"}))
+        reply, _ = await asyncio.wait_for(read_frame(stream.recv()), 10)
+        assert reply["ok"] is expected
+        if expected:
+            assert reply["token"] == bridge.token
+    await client.close()
+
+
+async def test_pair_page_shows_a_qr(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+
+    from jade_server.app import create_app
+
+    settings = Settings(music_dir=tmp_path / "music", data_dir=tmp_path / "data", jellyfin_url="http://127.0.0.1:1")
+    app = create_app(settings, start_worker=False)
+    bridge = Bridge(settings, offline=True)
+    await bridge.start()
+    app.state.bridge = bridge
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        page = await client.get("/pair")
+    await bridge.stop()
+    assert page.status_code == 200
+    assert "<svg" in page.text and "jade://pair?t=" in page.text

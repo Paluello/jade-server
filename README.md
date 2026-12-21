@@ -146,8 +146,8 @@ A LRCLIB arrivano solo titolo, artista, album e durata del brano. `GET /api/v1/l
 
 Jade-Server fa anche da ponte: fuori casa l'app raggiunge lui e Jellyfin attraverso [iroh](https://iroh.computer), senza aprire porte sul router, senza VPN e senza un dominio. Non c'è niente da configurare.
 
-- **La prima volta, a casa:** l'app collegata a Jade-Server riceve il suo indirizzo iroh e una chiave segreta (`GET /api/v1/bridge`, solo per chi ha fatto l'accesso).
-- **Fuori casa:** se Jellyfin non risponde, l'app passa da sola dal ponte. I dispositivi si collegano direttamente quando le reti lo permettono, altrimenti passano dai relay gratuiti di iroh, che vedono solo dati cifrati. Jellyfin chiede comunque il suo accesso.
+- **Abbinare un telefono:** a casa Jade trova Jade-Server da sola e propone "Abbina" (usa l'accesso Jellyfin che hai già). Se non lo trova, apri dal computer `http://<server>:8484/pair`: c'è un QR da inquadrare e un codice da copiare, validi 10 minuti e per un solo telefono. Da lì in poi l'app parla con Jade-Server solo tramite iroh, a casa e fuori, anche se cambia l'indirizzo del NAS.
+- **Fuori casa:** se Jellyfin non risponde, l'app passa da sola dal ponte (oppure sempre, se lo scegli in Impostazioni › Connessione). I dispositivi si collegano direttamente quando le reti lo permettono, altrimenti passano dai relay gratuiti di iroh, che vedono solo dati cifrati. Jellyfin chiede comunque il suo accesso.
 - **Ascolta insieme:** chi ospita una stanza fuori casa può far sentire tutta la libreria, non solo i brani scaricati.
 - L'identità del ponte resta in `data/bridge.json`: cancellarlo cambia indirizzo e chiave, e l'app va ricollegata a casa. Si spegne con `JADE_BRIDGE_ENABLED=false`; `JADE_BRIDGE_RELAY` indica un relay tuo al posto di quelli di iroh. `GET /api/v1/health` dice se il ponte è `online`.
 

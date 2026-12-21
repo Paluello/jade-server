@@ -6,6 +6,10 @@ ticket and a secret token once, at home, from GET /api/v1/bridge. Away from home
 iroh (directly when the networks allow it, else through a relay) and opens one stream per TCP
 connection: the first frame names the target ("jellyfin" or "server") and carries the token, then
 the bytes go back and forth untouched. Jellyfin still asks for its own login on top of this.
+
+Pairing without the address: the page /pair shows a QR (a jade://pair link with the ticket and a
+one-time code). The app dials the ticket and opens a stream with target "pair" and the code as token;
+the server answers with the bridge token, once, and the code stops working.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import json
 import logging
 import secrets
 import struct
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,6 +28,7 @@ from jade_server.config import Settings
 ALPN = b"jade/bridge/1"
 MAX_HEADER = 16 * 1024
 CHUNK = 64 * 1024
+PAIR_SECONDS = 10 * 60
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +71,8 @@ class Bridge:
         self.error: str | None = None
         self._tasks: set[asyncio.Task] = set()
         self._accept_task: asyncio.Task | None = None
+        # One-time pairing codes and when they stop working (monotonic seconds).
+        self._pair_codes: dict[str, float] = {}
         self.secret_key, self.token = self._identity()
         self.targets = {
             "jellyfin": target_address(settings.jellyfin_url, 8096),
@@ -136,6 +144,27 @@ class Bridge:
             "endpointId": str(self.endpoint.id()) if self.endpoint is not None else None,
         }
 
+    def new_pair_code(self) -> str:
+        """A code for one phone, valid for ten minutes."""
+        now = time.monotonic()
+        self._pair_codes = {code: until for code, until in self._pair_codes.items() if until > now}
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        code = "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
+        self._pair_codes[code] = now + PAIR_SECONDS
+        return code
+
+    def _use_pair_code(self, code: str) -> bool:
+        until = self._pair_codes.pop(code, None)
+        return until is not None and until > time.monotonic()
+
+    def pair_link(self, code: str, name: str = "Jade-Server") -> str | None:
+        """What the QR holds: jade://pair?t=<ticket>&c=<code>&n=<name>."""
+        if not self.ticket:
+            return None
+        from urllib.parse import urlencode
+
+        return "jade://pair?" + urlencode({"t": self.ticket, "c": code, "n": name})
+
     def _spawn(self, coroutine) -> None:
         task = asyncio.create_task(coroutine)
         self._tasks.add(task)
@@ -143,7 +172,14 @@ class Bridge:
 
     async def _accept_loop(self) -> None:
         while True:
-            incoming = await self.endpoint.accept_next()
+            try:
+                incoming = await self.endpoint.accept_next()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad handshake must not stop the bridge
+                log.exception("Bridge: accept failed, going on")
+                await asyncio.sleep(0.5)
+                continue
             if incoming is None:
                 return
             self._spawn(self._serve(incoming))
@@ -166,6 +202,17 @@ class Bridge:
         except Exception:  # noqa: BLE001 - garbage or a dropped stream
             return
         token = str(header.get("token", ""))
+        if header.get("target") == "pair":
+            if self._use_pair_code(token.strip().upper()):
+                await send.write_all(encode_frame({"ok": True, "token": self.token}))
+                log.info("Bridge: a phone was paired")
+            else:
+                await send.write_all(encode_frame({"ok": False, "message": "code expired or already used"}))
+            try:
+                await send.finish()
+            except Exception:  # noqa: BLE001
+                pass
+            return
         target = self.targets.get(str(header.get("target", "")))
         if not secrets.compare_digest(token, self.token) or target is None:
             await self._refuse(send, "not allowed")
