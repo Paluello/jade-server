@@ -192,6 +192,9 @@ class Play(Base):
     duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     skipped: Mapped[bool] = mapped_column(Boolean, default=False)
     source: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Where the song was playing from: "mix:<id>", "album:<id>", "playlist:<id>", "radio:<trackId>",
+    # "shuffle", "search". A song picked by hand says more than one that came up in a mix.
+    context: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 # ----- Library index, for suggestions -----
@@ -285,6 +288,60 @@ class HiddenItem(Base):
     key: Mapped[str] = mapped_column(String, primary_key=True)
     label: Mapped[str] = mapped_column(String, default="")
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class RecordingFact(Base):
+    """What ListenBrainz knows about a recording in the library: how much it is listened to, and its tags."""
+
+    __tablename__ = "recording_facts"
+
+    mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    listen_count: Mapped[int] = mapped_column(Integer, default=0)
+    user_count: Mapped[int] = mapped_column(Integer, default=0)
+    # [{"name", "count"}], the recording's own tags first.
+    tags: Mapped[list[Any]] = mapped_column(default=list)
+    fetched_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class SimilarRecording(Base):
+    """Recordings people listen to in the same sessions (ListenBrainz). Only pairs where both are in
+    the library are kept."""
+
+    __tablename__ = "similar_recordings"
+
+    mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    similar_mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    score: Mapped[float] = mapped_column(Float)
+
+
+class SimilarRecordingFetch(Base):
+    """When similar recordings were last asked for a recording (also when there were none)."""
+
+    __tablename__ = "similar_recording_fetches"
+
+    mbid: Mapped[str] = mapped_column(String, primary_key=True)
+    fetched_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Mix(Base):
+    """A playlist made for one person. It stays the same until it expires; old ones are kept a month,
+    so the server remembers what it already proposed."""
+
+    __tablename__ = "mixes"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    kind: Mapped[str] = mapped_column(String)
+    # What the title and description are built from: {"family", "daypart", "artists", "mood", ...}.
+    params: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    mood: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[str] = mapped_column(String, default="ok")
+    # [{"trackId", "because"}], in play order.
+    tracks: Mapped[list[Any]] = mapped_column(default=list)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    generated_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(index=True)
 
 
 # ----- Lyrics -----

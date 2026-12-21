@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import shutil
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from jade_server import __version__
@@ -29,7 +29,7 @@ def user_json(user: User) -> dict:
 
 
 @router.get("/health")
-async def health(services: ServicesDep) -> dict:
+async def health(request: Request, services: ServicesDep) -> dict:
     settings = services.settings
     jellyfin_ok = await services.jellyfin.ping()
     sources = []
@@ -47,7 +47,17 @@ async def health(services: ServicesDep) -> dict:
         "jellyfin": "ok" if jellyfin_ok else "unreachable",
         "slskd": slskd_status,  # kept for apps older than 1.3
         "sources": sources,
+        "bridge": getattr(getattr(request.app.state, "bridge", None), "status", "off"),
     }
+
+
+@router.get("/bridge")
+async def bridge_info(request: Request, user: UserDep) -> dict:
+    """What the app keeps (at home) to reach this server and Jellyfin from outside through iroh."""
+    bridge = getattr(request.app.state, "bridge", None)
+    if bridge is None:
+        raise api_error(404, "bridge_off", "The bridge is turned off on this server (JADE_BRIDGE_ENABLED)")
+    return bridge.info()
 
 
 @router.get("/status")

@@ -21,8 +21,11 @@ from jade_server.models import (
     ArtistProfile,
     LibraryTrackRow,
     Meta,
+    RecordingFact,
     SimilarArtist,
     SimilarFetch,
+    SimilarRecording,
+    SimilarRecordingFetch,
     User,
     UserTrackStat,
 )
@@ -31,6 +34,8 @@ from jade_server.worker import Services
 log = logging.getLogger("jade_server.library")
 
 PROFILE_DAYS = 30
+FACT_DAYS = 60
+FACT_BATCH = 100
 SIMILAR_ARTISTS_PER_PERSON = 50
 LAST_INDEX = "library_indexed_at"
 
@@ -77,6 +82,8 @@ class LibraryIndexer:
             await self.sync_user_stats()
             profiles = await self.fetch_artist_profiles()
             await self.fetch_similar_artists()
+            await self.fetch_recording_facts()
+            await self.fetch_similar_recordings()
             async with self.s.sessions() as session:
                 await session.merge(Meta(key=LAST_INDEX, value=self.s.clock().isoformat()))
                 await session.commit()
@@ -220,6 +227,101 @@ class LibraryIndexer:
                         SimilarArtist(artist_mbid=mbid, similar_mbid=item["id"], name=item["name"], score=item["score"])
                     )
                 await session.merge(SimilarFetch(artist_mbid=mbid, fetched_at=self.s.clock()))
+                await session.commit()
+            done += 1
+        return done
+
+    async def fetch_recording_facts(self) -> int:
+        """Popularity and tags (ListenBrainz) for the tagged songs of the library, a hundred at a time,
+        every 60 days. Only recording ids are sent."""
+        client = self.s.listenbrainz
+        if client is None:
+            return 0
+        async with self.s.sessions() as session:
+            wanted = {
+                m.lower()
+                for m in await session.scalars(
+                    select(LibraryTrackRow.recording_mbid).where(LibraryTrackRow.recording_mbid.is_not(None))
+                )
+                if m
+            }
+            stale = self.s.clock() - timedelta(days=FACT_DAYS)
+            fresh = set(await session.scalars(select(RecordingFact.mbid).where(RecordingFact.fetched_at >= stale)))
+        todo = sorted(wanted - fresh)
+        done = 0
+        for start in range(0, len(todo), FACT_BATCH):
+            batch = todo[start : start + FACT_BATCH]
+            try:
+                popularity = await client.recording_popularity(batch)
+            except SimilarUnavailable as error:
+                log.warning("ListenBrainz unavailable, song popularity resumes next time: %s", error)
+                break
+            try:
+                tags = await client.recording_tags(batch)
+            except SimilarUnavailable as error:
+                log.warning("ListenBrainz tags unavailable for this batch: %s", error)
+                tags = {}
+            async with self.s.sessions() as session:
+                for mbid in batch:
+                    listens, people = popularity.get(mbid, (0, 0))
+                    await session.merge(
+                        RecordingFact(
+                            mbid=mbid,
+                            listen_count=listens,
+                            user_count=people,
+                            tags=tags.get(mbid, []),
+                            fetched_at=self.s.clock(),
+                        )
+                    )
+                await session.commit()
+            done += len(batch)
+        return done
+
+    async def fetch_similar_recordings(self) -> int:
+        """Similar songs (ListenBrainz) for the songs each person likes most, every 60 days. Kept only
+        when the similar song is in the library too."""
+        client = self.s.listenbrainz
+        if client is None:
+            return 0
+        from jade_server.recommend import load_snapshot
+
+        algorithm = self.s.settings.listenbrainz_recordings_algorithm
+        per_person = self.s.settings.similar_recordings_per_run
+        wanted: list[str] = []
+        async with self.s.sessions() as session:
+            rows = (
+                await session.execute(
+                    select(LibraryTrackRow.id, LibraryTrackRow.recording_mbid).where(
+                        LibraryTrackRow.recording_mbid.is_not(None)
+                    )
+                )
+            ).all()
+            mbid_of = {track_id: mbid.lower() for track_id, mbid in rows if mbid}
+            in_library = set(mbid_of.values())
+            stale = self.s.clock() - timedelta(days=FACT_DAYS)
+            fresh = set(
+                await session.scalars(
+                    select(SimilarRecordingFetch.mbid).where(SimilarRecordingFetch.fetched_at >= stale)
+                )
+            )
+            for user_id in list(await session.scalars(select(User.id))):
+                snap = await load_snapshot(session, user_id, self.s.clock())
+                liked = sorted((t for t, v in snap.affinity.items() if v > 0), key=lambda t: -snap.affinity[t])
+                todo = [mbid_of[t] for t in liked if t in mbid_of and mbid_of[t] not in fresh]
+                wanted.extend(todo[:per_person])
+        done = 0
+        for mbid in dict.fromkeys(wanted):
+            try:
+                similar = await client.similar_recordings(mbid, algorithm)
+            except SimilarUnavailable as error:
+                log.warning("ListenBrainz unavailable, similar songs resume next time: %s", error)
+                break
+            async with self.s.sessions() as session:
+                await session.execute(delete(SimilarRecording).where(SimilarRecording.mbid == mbid))
+                for item in similar:
+                    if item["id"] in in_library:
+                        session.add(SimilarRecording(mbid=mbid, similar_mbid=item["id"], score=item["score"]))
+                await session.merge(SimilarRecordingFetch(mbid=mbid, fetched_at=self.s.clock()))
                 await session.commit()
             done += 1
         return done

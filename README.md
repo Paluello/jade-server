@@ -19,6 +19,7 @@ L'app funziona benissimo anche senza: Jade-Server aggiunge solo la ricerca onlin
 - Verifica dei file, tag MusicBrainz, copertina, nomi ordinati: `Artista/Album (Anno)/NN - Titolo.ext`.
 - Coda che sopravvive ai riavvii, aggiornamenti in tempo reale verso l'app.
 - Testi: trova quelli che mancano su LRCLIB e si accorge da solo di quelli sbagliati (vedi [Testi](#testi)).
+- Mix fatti per ognuno: quello di oggi che cambia con l'ora, uno per ogni lato dei tuoi gusti, il mix della settimana, "In ripetizione", i più ascoltati per genere e mix creati su richiesta da un umore (vedi [Mix](#mix)).
 - Suggerimenti dalla tua libreria, per ognuno: "Per te", "Riscopri" e radio da un brano, un album o un artista. Ogni suggerimento dice perché (vedi [Suggerimenti](#suggerimenti)).
 
 ## Installazione
@@ -114,6 +115,28 @@ Un album che aspetta nella coda di un altro utente non occupa uno dei posti atti
 
 Per i doppi scegli tu quali copie togliere. Vanno nel cestino di Jade-Server (`data/jade/trash`) per 30 giorni e si possono rimettere a posto dall'app; una copia di ogni album resta sempre. Il controllo usa l'indice della libreria: dopo l'aggiornamento serve un giro dell'indice (ogni 6 ore, o subito dall'app) perché conosca le cartelle.
 
+## Mix
+
+I mix sono playlist che il server prepara per ogni persona. Ognuno ha un nome, una riga che dice cosa contiene, un umore e resta uguale fino alla scadenza: riaprendolo trovi gli stessi brani.
+
+| Mix | Cosa contiene | Si rinnova |
+| --- | --- | --- |
+| Mix di oggi | Quello che ascolti di solito a quest'ora, con un umore | Mattina, pomeriggio, sera, notte |
+| Mix dei tuoi gusti | Uno per ogni famiglia di generi che ascolti (da 2 a 6) | Ogni giorno |
+| Mix della settimana | Brani che hai e non hai quasi mai ascoltato, vicini ai tuoi gusti | Lunedì |
+| In ripetizione | I più ascoltati degli ultimi 30 giorni | Ogni giorno |
+| Riscopri | Amati e non sentiti da mesi | Ogni 5 giorni |
+| I tuoi più ascoltati | La tua classifica per genere | Lunedì |
+| Creati da te | Umore, punto di partenza (genere, artista, più ascoltati) e durata | Restano una settimana |
+
+**Come sceglie.** Per i brani che conosci conta quanto li ascolti: un brano finito vale, uno saltato dopo pochi secondi vale mezzo salto, uno che sei andato a cercare vale più di uno capitato in un mix. Per quelli che non conosci cerca un motivo: viene ascoltato insieme a un brano che ami (ListenBrainz), è di un artista vicino ai tuoi, è un brano mai sentito di un artista che ami; tra i brani di un artista preferisce i più noti. Poi equilibra (una quota di brani nuovi, pochi brani per artista, nessun genere che si prende tutto) e ricorda cosa ha già proposto: un brano proposto e mai ascoltato pesa meno. Ogni mix apre con un brano che ami e non mette mai due volte di fila lo stesso artista.
+
+**Umori.** Cinque: calmo, energia, concentrazione, malinconia, festa. Per ora vengono dai generi e dai tag dei brani, non dal suono: orientano un mix, non sono un'etichetta sicura.
+
+**Indirizzi.** `GET /api/v1/mixes` (elenco nell'ordine della Home, il primo è quello di oggi; `lang=it|en`, `tzOffset` in minuti o `tz`), `GET /api/v1/mixes/{id}` (i brani, ognuno con il suo perché), `POST /api/v1/mixes/{id}/refresh` ("Altri brani"), `POST /api/v1/mixes` (`mood`, `seed`, `minutes`), `DELETE /api/v1/mixes/{id}`, `GET /api/v1/mixes/options`. `POST /api/v1/plays` accetta `context` (`mix:<id>`, `album:<id>`, `playlist:<id>`, `radio:<id>`, `shuffle`, `search`).
+
+**Cosa esce dal server.** Solo identificativi MusicBrainz di brani e artisti, verso ListenBrainz, per chiedere popolarità, tag e brani simili. Mai chi ascolta cosa. I brani simili vengono da un servizio sperimentale di ListenBrainz: se cambia, i mix continuano con gli artisti simili; il nome dell'algoritmo si imposta con `JADE_LISTENBRAINZ_RECORDINGS_ALGORITHM`. `JADE_TIMEZONE` (di base `Europe/Rome`) serve quando l'app non dice il suo fuso.
+
 ## Suggerimenti
 
 Jade-Server impara dai tuoi ascolti (quelli che l'app manda e i contatori di Jellyfin) e dai dati aperti di [MusicBrainz](https://musicbrainz.org) e [ListenBrainz](https://listenbrainz.org).
@@ -122,7 +145,7 @@ Jade-Server impara dai tuoi ascolti (quelli che l'app manda e i contatori di Jel
 - **Riscopri**: brani amati (cuore o tanti ascolti) che non senti da almeno tre mesi.
 - **Radio**: parte da un brano, un album o un artista e passa agli artisti più vicini.
 - Artisti vicini vuol dire: ascoltati insieme da altre persone (ListenBrainz), collegati su MusicBrainz (membri, collaborazioni) o con tag e generi in comune.
-- I brani saltati due volte non tornano, e dall'app puoi dire "Non mi interessa" a un brano, un album o un artista.
+- I brani saltati due volte non tornano (un brano lasciato nei primi 10 secondi conta mezzo salto), e dall'app puoi dire "Non mi interessa" a un brano, un album o un artista.
 
 **Privacy.** La cronologia d'ascolto non lascia mai il server. Ogni 6 ore Jade-Server legge la libreria da Jellyfin e chiede a MusicBrainz e ListenBrainz informazioni sugli artisti, mandando solo l'identificativo MusicBrainz dell'artista. Con `JADE_LISTENBRAINZ_ENABLED=false` non contatta nemmeno ListenBrainz.
 
@@ -141,6 +164,15 @@ Jade-Server tiene in ordine i testi delle canzoni, in sottofondo, un brano al se
 Ci pensa anche il plugin LrcLib di Jellyfin, se l'hai: Jade-Server lavora sopra, controlla anche i testi che ha messo il plugin e non sovrascrive mai un testo giusto. Un testo scritto dentro i tag del file non si può togliere: se è sbagliato resta segnato come dubbio.
 
 A LRCLIB arrivano solo titolo, artista, album e durata del brano. `GET /api/v1/lyrics/summary` (solo amministratori) dice quanti testi ha aggiunto, sistemato o segnato come dubbi, con l'elenco dei dubbi.
+
+## Fuori casa
+
+Jade-Server fa anche da ponte: fuori casa l'app raggiunge lui e Jellyfin attraverso [iroh](https://iroh.computer), senza aprire porte sul router, senza VPN e senza un dominio. Non c'è niente da configurare.
+
+- **Abbinare un telefono:** a casa Jade trova Jade-Server da sola e propone "Abbina" (usa l'accesso Jellyfin che hai già). Se non lo trova, apri dal computer `http://<server>:8484/pair`: c'è un QR da inquadrare e un codice da copiare, validi 10 minuti e per un solo telefono. Da lì in poi l'app parla con Jade-Server solo tramite iroh, a casa e fuori, anche se cambia l'indirizzo del NAS.
+- **Fuori casa:** se Jellyfin non risponde, l'app passa da sola dal ponte (oppure sempre, se lo scegli in Impostazioni › Connessione). I dispositivi si collegano direttamente quando le reti lo permettono, altrimenti passano dai relay gratuiti di iroh, che vedono solo dati cifrati. Jellyfin chiede comunque il suo accesso.
+- **Ascolta insieme:** chi ospita una stanza fuori casa può far sentire tutta la libreria, non solo i brani scaricati.
+- L'identità del ponte resta in `data/bridge.json`: cancellarlo cambia indirizzo e chiave, e l'app va ricollegata a casa. Si spegne con `JADE_BRIDGE_ENABLED=false`; `JADE_BRIDGE_RELAY` indica un relay tuo al posto di quelli di iroh. `GET /api/v1/health` dice se il ponte è `online`.
 
 ## Uso responsabile
 

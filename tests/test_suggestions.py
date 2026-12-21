@@ -66,13 +66,13 @@ async def library(ctx):
         {
             "trackId": "c1",
             "startedAt": (now - timedelta(days=1)).isoformat() + "Z",
-            "secondsPlayed": 3,
+            "secondsPlayed": 15,
             "skipped": True,
         },
         {
             "trackId": "c1",
             "startedAt": (now - timedelta(days=2)).isoformat() + "Z",
-            "secondsPlayed": 4,
+            "secondsPlayed": 20,
             "skipped": True,
         },
         {
