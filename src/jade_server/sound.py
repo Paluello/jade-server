@@ -16,6 +16,7 @@ import json
 import logging
 import sys
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from pathlib import Path
 
 from sqlalchemy import delete, func, select
@@ -32,8 +33,9 @@ TEMPO, ZCR, CENTROID, LOUDNESS, LOUDNESS_STD = 0, 1, 2, 8, 9
 # Raised when the numbers change meaning: songs analysed by an older version are analysed again.
 VERSION = 1
 BATCH_TIMEOUT_SECONDS = 900
+RETRY_AFTER = timedelta(days=7)
 
-Analyze = Callable[[list[str]], Awaitable[dict[str, list[float] | None]]]
+Analyze = Callable[[list[str]], Awaitable[dict[str, list[float] | str | None]]]
 
 
 async def analyze_in_process(paths: list[str]) -> dict[str, list[float] | None]:
@@ -58,7 +60,7 @@ async def analyze_in_process(paths: list[str]) -> dict[str, list[float] | None]:
         # Said out loud: a worker that dies on every batch would otherwise look like "nothing to do".
         why = err.decode(errors="replace").strip()[-600:]
         log.warning("sound analysis: the worker ended with code %s: %s", process.returncode, why)
-    found: dict[str, list[float] | None] = {}
+    found: dict[str, list[float] | str | None] = {}
     for line in out.decode(errors="replace").splitlines():
         try:
             item = json.loads(line)
@@ -66,7 +68,7 @@ async def analyze_in_process(paths: list[str]) -> dict[str, list[float] | None]:
             continue
         features = item.get("features")
         ok = isinstance(features, list) and len(features) == FEATURES
-        found[item.get("path", "")] = features if ok else None
+        found[item.get("path", "")] = features if ok else str(item.get("error") or "no answer")[:300]
     return found
 
 
@@ -123,6 +125,8 @@ class SoundKeeper:
                     (TrackSound.track_id.is_(None))
                     | (TrackSound.path != LibraryTrackRow.path)
                     | (TrackSound.version != VERSION)
+                    # A file that could not be read may have been away for a moment: tried again later.
+                    | (TrackSound.features.is_(None) & (TrackSound.analysed_at < self.s.clock() - RETRY_AFTER))
                 )
                 .order_by(func.coalesce(plays.c.plays, 0).desc(), LibraryTrackRow.id)
             )
@@ -149,11 +153,13 @@ class SoundKeeper:
                 results = await self.analyze(list(local)) if local else {}
                 async with self.s.sessions() as session:
                     for track_id, path in missing:
-                        await session.merge(self._row(track_id, path, None))
-                    for file, features in results.items():
+                        await session.merge(self._row(track_id, path, None, "file not found"))
+                    for file, result in results.items():
                         if file in local:
                             track_id, path = local[file]
-                            await session.merge(self._row(track_id, path, features))
+                            features = result if isinstance(result, list) else None
+                            error = None if features else (result if isinstance(result, str) else "not read")
+                            await session.merge(self._row(track_id, path, features, error))
                             done += features is not None
                             failed += features is None
                     await session.commit()
@@ -166,8 +172,15 @@ class SoundKeeper:
             log.info("sound analysis: %s songs analysed, %s could not be read", done, failed)
         return {"analysed": done, "failed": failed}
 
-    def _row(self, track_id: str, path: str, features: list[float] | None) -> TrackSound:
-        return TrackSound(track_id=track_id, path=path, features=features, version=VERSION, analysed_at=self.s.clock())
+    def _row(self, track_id: str, path: str, features: list[float] | None, error: str | None = None) -> TrackSound:
+        return TrackSound(
+            track_id=track_id,
+            path=path,
+            features=features,
+            version=VERSION,
+            error=error,
+            analysed_at=self.s.clock(),
+        )
 
 
 async def summary(session) -> dict[str, int]:
@@ -176,4 +189,16 @@ async def summary(session) -> dict[str, int]:
         select(func.count()).select_from(TrackSound).where(TrackSound.features.is_not(None))
     )
     rows = await session.scalar(select(func.count()).select_from(TrackSound)) or 0
-    return {"tracks": total, "analysed": analysed or 0, "unreadable": rows - (analysed or 0)}
+    why = await session.execute(
+        select(func.coalesce(TrackSound.error, "not read"), func.count())
+        .where(TrackSound.features.is_(None))
+        .group_by(TrackSound.error)
+        .order_by(func.count().desc())
+        .limit(8)
+    )
+    return {
+        "tracks": total,
+        "analysed": analysed or 0,
+        "unreadable": rows - (analysed or 0),
+        "reasons": [{"reason": reason, "tracks": count} for reason, count in why],
+    }

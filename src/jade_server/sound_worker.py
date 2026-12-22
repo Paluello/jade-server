@@ -34,21 +34,31 @@ FEATURES = 16
 
 
 def decode(path: str) -> np.ndarray:
-    """The file as one channel of numbers between -1 and 1, at 22,050 samples a second."""
+    """The file as one channel of numbers between -1 and 1, at 22,050 samples a second. A damaged
+    stretch is skipped, as a player would: the file is given up only when most of it is damaged."""
     import av
 
     chunks: list[np.ndarray] = []
-    total = 0
+    total = packets = bad = 0
     with av.open(path) as container:
         stream = next(s for s in container.streams if s.type == "audio")
         resampler = av.AudioResampler(format="flt", layout="mono", rate=RATE)
-        for frame in container.decode(stream):
-            for out in resampler.resample(frame):
-                data = out.to_ndarray().reshape(-1)
-                chunks.append(data)
-                total += len(data)
+        for packet in container.demux(stream):
+            packets += 1
+            try:
+                frames = packet.decode()
+            except av.error.FFmpegError:
+                bad += 1
+                continue
+            for frame in frames:
+                for out in resampler.resample(frame):
+                    data = out.to_ndarray().reshape(-1)
+                    chunks.append(data)
+                    total += len(data)
             if total >= MAX_SECONDS * RATE:
                 break
+    if bad > packets / 2:
+        raise ValueError(f"damaged file: {bad} of {packets} pieces could not be decoded")
     return np.concatenate(chunks)[: MAX_SECONDS * RATE] if chunks else np.zeros(0, dtype=np.float32)
 
 
