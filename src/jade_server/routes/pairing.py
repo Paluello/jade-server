@@ -87,7 +87,7 @@ async def pair_page(request: Request) -> HTMLResponse:
     if link is None:
         body = f"<h1>{text['title']}</h1><p>{text['off']}</p>"
     else:
-        qr = segno.make(link, error="m").svg_inline(scale=1, dark="#000", light="#fff", border=0)
+        qr = segno.make(link, error="m").svg_inline(omitsize=True, dark="#000", light="#fff", border=0)
         body = f"""<div class="pair">
 <div class="qr" role="img" aria-label="{text["qr"]}">{qr}</div>
 <div class="text">
