@@ -23,6 +23,8 @@ You choose which sources requests use:
 - **Import folder:** drop in albums you already own (bought as downloads, ripped from your CDs). Jade-Server recognises, tags and files them. It always looks here first.
 - **Soulseek**, through [slskd](https://github.com/slskd/slskd), optional. Read [Responsible use](#responsible-use) first.
 
+<a id="installazione"></a>
+
 ## Installation
 
 You need an always-on machine with Docker, the same one that runs Jellyfin, so that Jade-Server can write straight into your music folder. Jellyfin 10.10 or later.
