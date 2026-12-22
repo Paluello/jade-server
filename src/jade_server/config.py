@@ -1,13 +1,25 @@
-"""Settings, read from JADE_* environment variables or a .env file."""
+"""Settings, read from JADE_* environment variables or a .env file, or saved by the setup page."""
 
 from __future__ import annotations
 
+import json
+import os
 import secrets
 from functools import cached_property
 from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# What the setup page writes in data/config.json. An environment variable always wins over it.
+SAVED_FIELDS = (
+    "jellyfin_url",
+    "jellyfin_api_key",
+    "slskd_enabled",
+    "slskd_api_key",
+    "preferred_formats_raw",
+    "timezone",
+)
 
 
 class Settings(BaseSettings):
@@ -34,6 +46,11 @@ class Settings(BaseSettings):
     slskd_url: str = "http://slskd:5030"
     slskd_api_key: str = ""
     slskd_downloads_dir: Path = Path("/downloads")
+
+    # The setup page only. slskd's own folder, shared with this server so the page can write the Soulseek
+    # account in slskd.yml; and where the import folder is, when docker-compose.yml mounts one.
+    slskd_config_dir: Path = Path("/slskd")
+    import_mount: Path = Path("/import")
 
     preferred_formats_raw: str = Field(default="flac,mp3-320", alias="JADE_PREFERRED_FORMATS")
 
@@ -94,6 +111,43 @@ class Settings(BaseSettings):
     lyrics_pause_seconds: float = 1.0
     lyrics_interval_hours: float = 1.0
 
+    @classmethod
+    def load(cls, **values) -> Settings:
+        """The environment, completed with what the setup page saved."""
+        settings = cls(**values)
+        saved = settings.saved()
+        if not saved:
+            return settings
+        update = {k: saved[k] for k in SAVED_FIELDS if k in saved and k not in settings.model_fields_set}
+        if settings.import_dir is None and settings.import_mount.is_dir():
+            update["import_dir"] = settings.import_mount
+        return settings.model_copy(update=update)
+
+    @property
+    def config_path(self) -> Path:
+        return self.data_dir / "config.json"
+
+    def saved(self) -> dict:
+        try:
+            data = json.loads(self.config_path.read_text())
+        except FileNotFoundError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def save(self, values: dict) -> None:
+        """Written whole and then renamed: a crash halfway never leaves half a file. It holds keys, so 0600."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        write_private(self.config_path, json.dumps({k: values[k] for k in SAVED_FIELDS if k in values}, indent=2))
+
+    @property
+    def set_by_environment(self) -> bool:
+        """Installed with a .env file, as before the setup page existed: the page changes nothing."""
+        return not self.config_path.exists() and bool({"jellyfin_url", "jellyfin_api_key"} & self.model_fields_set)
+
+    @property
+    def needs_setup(self) -> bool:
+        return not self.config_path.exists() and not self.set_by_environment
+
     @property
     def preferred_formats(self) -> list[str]:
         return [f.strip().lower() for f in self.preferred_formats_raw.split(",") if f.strip()]
@@ -128,3 +182,11 @@ class Settings(BaseSettings):
         path.write_text(key)
         path.chmod(0o600)
         return key
+
+
+def write_private(path: Path, text: str) -> None:
+    temporary = path.with_name(path.name + ".new")
+    temporary.unlink(missing_ok=True)
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        file.write(text)
+    temporary.replace(path)

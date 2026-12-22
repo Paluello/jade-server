@@ -29,6 +29,34 @@ You choose which sources requests use:
 
 You need an always-on machine with Docker, the same one that runs Jellyfin, so that Jade-Server can write straight into your music folder. Jellyfin 10.10 or later.
 
+You change one line in a file. Everything else is asked in the browser.
+
+1. **Get the file.** Copy [install/docker-compose.yml](install/docker-compose.yml) and paste it as a new project in your NAS or Docker panel (Synology Container Manager, UGREEN Docker, Portainer, Dockge). In the line marked with `<<<`, put the folder with your music, the same one Jellyfin reads. Then start it.
+2. **Open `http://<server>:8484`** in a browser, from a computer or a phone. The page finds Jellyfin, makes its API key when you sign in, checks that the music folder is the right one, and asks where new albums can come from.
+3. **Pair your phone** with the QR code at the end.
+
+![The setup page: finding Jellyfin, a wrong music folder explained, sources for new albums, the QR code](docs/images/setup.webp)
+
+From a terminal, the first step is:
+
+```sh
+mkdir jade-server && cd jade-server
+curl -O https://raw.githubusercontent.com/Paluello/jade-server/main/install/docker-compose.yml
+nano docker-compose.yml        # the line marked with <<<
+docker compose up -d
+```
+
+- **Do it right after starting the server:** until it is set up, anyone on your network can open the page. Afterwards it asks for a Jellyfin administrator.
+- **Import folder (optional):** a folder where you drop albums you already own, one folder each. Remove the `#` from the `:/import` line and put your folder there. A matching album is moved into the library, so the folder empties itself.
+- **Soulseek (optional):** off until you turn it on in the page. Nothing of yours is shared unless you uncomment the two sharing lines in the file.
+- **Changing your mind:** open `http://<server>:8484/setup`. If Jellyfin has moved and you can't sign in any more: `docker exec jade-server jade-server setup`, then restart the container.
+- **Updating:** pull the new image from your panel, or `docker compose pull && docker compose up -d`.
+- **Backing up:** `docker cp jade-server:/data ./jade-backup`. It holds everything Jade-Server knows (settings, database, token key, bridge identity, trash).
+
+### With a .env file
+
+The other way, for who prefers to keep every setting in a file or to build the image from the source. Servers installed like this keep working as they are, and the setup page changes nothing on them.
+
 ```sh
 git clone https://github.com/Paluello/jade-server.git
 cd jade-server
@@ -55,7 +83,7 @@ Use `docker-compose.existing-slskd.yml`, which starts only Jade-Server. In `.env
 docker compose -f docker-compose.existing-slskd.yml up -d --build
 ```
 
-### Updating and backing up
+### Updating and backing up a .env installation
 
 ```sh
 git pull && docker compose up -d --build
@@ -64,6 +92,8 @@ git pull && docker compose up -d --build
 Everything Jade-Server knows is in `data/jade` (database, token key, bridge identity, trash). It is the only folder to back up.
 
 ### Settings
+
+The names with `JADE_` also work under `environment:` in `install/docker-compose.yml`, and win over the setup page. The others are only for the `.env` file.
 
 | Variable | What it is |
 |---|---|

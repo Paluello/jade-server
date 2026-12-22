@@ -22,3 +22,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t jade-server:ci .
+      - name: A new server opens its setup page
+        run: |
+          docker tag jade-server:ci ghcr.io/paluello/jade-server:latest
+          mkdir -p /tmp/music
+          sed 's#/path/to/your/music#/tmp/music#' install/docker-compose.yml > /tmp/docker-compose.yml
+          docker compose -f /tmp/docker-compose.yml up -d --no-deps jade-server
+          curl --retry 20 --retry-delay 1 --retry-all-errors -fsS http://localhost:8484/setup/api/state | tee /dev/stderr | grep -q '"mode":"first"'
+          test "$(docker exec jade-server stat -c %u /proc/1)" = "$(stat -c %u /tmp/music)"

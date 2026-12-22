@@ -1,4 +1,5 @@
 # Jade-Server next to Jellyfin, on the same machine.
+# Easier: install/docker-compose.yml, set up from the browser. This file is for who prefers a .env file.
 # 1. Copy .env.example to .env and fill it in.
 # 2. MUSIC_DIR must be the same folder Jellyfin reads.
 # 3. docker compose up -d
