@@ -7,6 +7,7 @@ import pytest
 import respx
 
 from jade_server.clients.jellyfin import InvalidCredentials, JellyfinClient, JellyfinUnreachable
+from jade_server.clients.listenbrainz import SimilarUnavailable
 from jade_server.clients.musicbrainz import CatalogUnavailable, MusicBrainzClient, RateLimiter, pick_default_edition
 from jade_server.clients.slskd import SlskdClient
 
@@ -433,3 +434,21 @@ async def test_slskd_enqueue_returns_failed_files_and_server_state():
     assert await client.place_in_queue("bob", "t1") == 12
     respx.get("http://slskd:5030/api/v0/transfers/downloads/bob/t2/position").respond(404)
     assert await client.place_in_queue("bob", "t2") is None
+
+
+@respx.mock
+async def test_listenbrainz_tries_again_when_the_connection_drops():
+    route = respx.get("https://labs.api.listenbrainz.org/recording-search/json")
+    route.side_effect = [
+        httpx.RemoteProtocolError("Server disconnected"),
+        httpx.Response(503),
+        httpx.Response(200, json=[{"recording_mbid": "R", "recording_name": "Song", "artist_credit_name": "A"}]),
+    ]
+    found = await lb_client().search_recordings("Song", "A")
+    assert found == [{"id": "r", "title": "Song", "artist": "A", "album": ""}]
+    assert route.call_count == 3
+
+    gone = respx.get("https://labs.api.listenbrainz.org/similar-recordings/json").respond(400)
+    with pytest.raises(SimilarUnavailable):
+        await lb_client().similar_recordings("x", "algo")
+    assert gone.call_count == 1, "a refused question is not asked again"

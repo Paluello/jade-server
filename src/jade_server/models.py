@@ -339,6 +339,8 @@ class TrackSound(Base):
     path: Mapped[str] = mapped_column(String)
     features: Mapped[list[Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
+    # Why the file could not be read, when it could not.
+    error: Mapped[str | None] = mapped_column(String, nullable=True)
     analysed_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
