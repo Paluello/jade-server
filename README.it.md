@@ -28,6 +28,34 @@ L'app funziona benissimo anche senza: Jade-Server aggiunge solo la ricerca onlin
 
 Serve una macchina sempre accesa con Docker, la stessa dove gira Jellyfin, così Jade-Server scrive direttamente nella cartella della musica.
 
+Si cambia una riga in un file. Tutto il resto te lo chiede il browser.
+
+1. **Prendi il file.** Copia [install/docker-compose.yml](install/docker-compose.yml) e incollalo come nuovo progetto nel pannello del NAS o di Docker (Container Manager di Synology, Docker di UGREEN, Portainer, Dockge). Nella riga segnata con `<<<` metti la cartella della tua musica, la stessa che legge Jellyfin. Poi avvialo.
+2. **Apri `http://<server>:8484`** nel browser, dal computer o dal telefono. La pagina trova Jellyfin, crea la chiave API quando accedi, controlla che la cartella della musica sia quella giusta e ti chiede da dove possono arrivare i nuovi album.
+3. **Abbina il telefono** con il QR che compare alla fine.
+
+![La pagina di configurazione: Jellyfin trovato, una cartella sbagliata spiegata, le sorgenti dei nuovi album, il QR](docs/images/setup.webp)
+
+Da terminale, il primo passo è:
+
+```sh
+mkdir jade-server && cd jade-server
+curl -O https://raw.githubusercontent.com/Paluello/jade-server/main/install/docker-compose.yml
+nano docker-compose.yml        # la riga segnata con <<<
+docker compose up -d
+```
+
+- **Fallo subito dopo l'avvio:** finché il server non è configurato, chiunque sia nella tua rete può aprire la pagina. Dopo, chiede un amministratore di Jellyfin.
+- **Cartella di importazione (facoltativa):** una cartella dove metti gli album che hai già, uno per cartella. Togli il `#` dalla riga `:/import` e mettici la tua. Quando un album combacia viene spostato in libreria, quindi la cartella si svuota da sola.
+- **Soulseek (facoltativo):** spento finché non lo accendi nella pagina. Niente di tuo viene condiviso, a meno che tu non attivi le due righe della condivisione nel file.
+- **Se cambi idea:** apri `http://<server>:8484/setup`. Se Jellyfin si è spostato e non riesci più ad accedere: `docker exec jade-server jade-server setup`, poi riavvia il container.
+- **Aggiornare:** scarica la nuova immagine dal pannello, oppure `docker compose pull && docker compose up -d`.
+- **Backup:** `docker cp jade-server:/data ./jade-backup`. Dentro c'è tutto quello che Jade-Server sa (impostazioni, database, chiave dei token, identità del ponte, cestino).
+
+### Con un file .env
+
+L'altro modo, per chi preferisce tenere tutte le impostazioni in un file o costruire l'immagine dal codice. I server installati così continuano a funzionare come prima, e la pagina di configurazione non ci cambia niente.
+
 ```sh
 git clone https://github.com/Paluello/jade-server.git
 cd jade-server
@@ -56,6 +84,8 @@ docker compose -f docker-compose.existing-slskd.yml up -d --build
 
 ### Variabili
 
+I nomi con `JADE_` funzionano anche sotto `environment:` in `install/docker-compose.yml`, e vincono sulla pagina di configurazione. Gli altri valgono solo per il file `.env`.
+
 | Variabile | Cosa è |
 |---|---|
 | `MUSIC_DIR` | La cartella della musica sul server, la stessa di Jellyfin |
@@ -71,7 +101,7 @@ docker compose -f docker-compose.existing-slskd.yml up -d --build
 
 Altre, facoltative: `JADE_MAX_ACTIVE_REQUESTS` (richieste lavorate insieme, 2), `JADE_TRASH_DAYS` (giorni nel cestino, 30), `JADE_SEARCH_TIMEOUT_SECONDS` (90), `JADE_MAX_WAITING_REQUESTS` (album che aspettano insieme nella coda di altri utenti, 4), `JADE_REMOTE_QUEUE_MINUTES` (dopo quanti minuti di coda ferma si passa a un'altra copia, 30), `JADE_STALL_MINUTES` (dopo quanti minuti un download fermo viene richiesto, 10), `JADE_MAX_CANDIDATES_PER_REQUEST` (copie provate al massimo, 10), `JADE_PEER_MEMORY_DAYS` (giorni in cui chi rifiuta resta in fondo, 30), `JADE_LIBRARY_INTERVAL_HOURS` (ogni quante ore rilegge la libreria per i suggerimenti, 6), `JADE_LISTENBRAINZ_ENABLED` (`false` per non chiedere artisti simili a ListenBrainz), `JADE_LISTENBRAINZ_LABS_URL` (la classifica degli artisti simili; vuoto per usare solo la radio di ListenBrainz), `JADE_LYRICS_ENABLED` (`false` per non toccare i testi), `JADE_LYRICS_PAUSE_SECONDS` (pausa tra due brani chiesti a LRCLIB, 1), `JADE_LYRICS_INTERVAL_HOURS` (ogni quante ore cerca brani da controllare, 1).
 
-### Aggiornare e fare il backup
+### Aggiornare e fare il backup di un'installazione con .env
 
 ```sh
 git pull && docker compose up -d --build

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en" data-step="jellyfin">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Jade-Server</title>
+<link rel="icon" type="image/png" href="/web/icon.png">
+<link rel="stylesheet" href="/web/style.css">
+<script type="module" src="/web/setup.js"></script>
+</head>
+<body>
+<header>
+  <img src="/web/icon.png" alt="" width="36" height="36"><span>Jade-Server</span>
+  <button type="button" class="link lang" id="lang"></button>
+</header>
+<main>
+  <ol class="progress" id="progress" hidden><li></li><li></li><li></li><li></li></ol>
+
+  <section data-panel="jellyfin" hidden>
+    <h1 tabindex="-1" data-t="jellyfin.title"></h1>
+    <div id="found" aria-live="polite"></div>
+    <form id="address-form" hidden>
+      <label><span data-t="jellyfin.address"></span>
+        <input name="url" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="192.168.1.10:8096" required></label>
+      <p class="note" data-t="jellyfin.address.help"></p>
+      <div class="actions"><button type="submit" data-t="jellyfin.connect"></button>
+        <button type="button" class="link" id="search-again" data-t="jellyfin.again"></button></div>
+    </form>
+  </section>
+
+  <section data-panel="signin" hidden>
+    <h1 tabindex="-1" id="signin-title"></h1>
+    <p class="lead" data-t="signin.lead"></p>
+    <form id="signin-form">
+      <label><span data-t="signin.user"></span><input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <label><span data-t="signin.password"></span><input name="password" type="password" autocomplete="current-password"></label>
+      <p class="note" data-t="signin.once"></p>
+      <div class="actions"><button type="submit" data-t="signin.go"></button><button type="button" class="link" data-back="jellyfin" data-t="signin.other"></button></div>
+      <button type="button" class="link" id="use-key" data-t="signin.usekey"></button>
+    </form>
+    <form id="key-form" hidden>
+      <label><span data-t="key.label"></span><input name="key" autocomplete="off" autocapitalize="none" spellcheck="false" required minlength="8"></label>
+      <p class="note" data-t="key.help"></p>
+      <div class="actions"><button type="submit" data-t="key.go"></button><button type="button" class="link" id="use-password" data-t="key.back"></button></div>
+    </form>
+  </section>
+
+  <section data-panel="music" hidden>
+    <h1 tabindex="-1" id="music-title"></h1>
+    <div id="music-report" aria-live="polite"></div>
+    <div class="actions" id="music-actions"></div>
+  </section>
+
+  <section data-panel="sources" hidden>
+    <h1 tabindex="-1" data-t="sources.title"></h1>
+    <p class="lead" data-t="sources.lead"></p>
+    <div class="rows">
+      <div class="row"><div><h2 data-t="import.title"></h2><p class="note" id="import-text"></p></div><span class="mark" id="import-mark" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 10 18 20 6"/></svg></span></div>
+      <div class="row" id="soulseek-row"><div><h2 id="soulseek-title" data-t="soulseek.title"></h2><p class="note" id="soulseek-text"></p></div>
+        <input type="checkbox" role="switch" class="switch" id="soulseek-switch" aria-labelledby="soulseek-title"></div>
+    </div>
+    <form id="soulseek-form" hidden>
+      <p class="note" data-t="soulseek.rules"></p>
+      <label><span data-t="soulseek.user"></span><input name="username" maxlength="30" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+      <label><span data-t="soulseek.password"></span><input name="password" type="password" autocomplete="new-password" required></label>
+      <p class="note" data-t="soulseek.new"></p>
+      <button type="submit" class="quiet" data-t="soulseek.go"></button>
+    </form>
+    <div id="soulseek-status" aria-live="polite"></div>
+    <fieldset id="formats" hidden><legend data-t="formats.title"></legend>
+      <label class="choice"><input type="radio" name="formats" value="quality" checked><span data-t="formats.quality"></span></label>
+      <label class="choice"><input type="radio" name="formats" value="space"><span data-t="formats.space"></span></label>
+    </fieldset>
+    <div class="actions"><button type="button" id="finish" data-t="finish"></button></div>
+  </section>
+
+  <section data-panel="starting" hidden>
+    <h1 tabindex="-1" data-t="starting.title"></h1>
+    <p class="waiting" role="status"><span class="bars" aria-hidden="true"><i></i><i></i><i></i></span><span id="starting-text"></span></p>
+  </section>
+
+  <section data-panel="locked" hidden>
+    <h1 tabindex="-1" data-t="locked.title"></h1>
+    <p class="lead" data-t="locked.lead"></p>
+    <form id="unlock-form">
+      <label><span data-t="signin.user"></span><input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <label><span data-t="signin.password"></span><input name="password" type="password" autocomplete="current-password"></label>
+      <div class="actions"><button type="submit" data-t="signin.go"></button><a href="/pair" data-t="locked.pair"></a></div>
+    </form>
+  </section>
+
+  <section data-panel="environment" hidden>
+    <h1 tabindex="-1" data-t="environment.title"></h1>
+    <p class="lead" data-t="environment.lead"></p>
+    <div class="actions"><a class="button" href="/pair" data-t="locked.pair"></a></div>
+  </section>
+
+  <p class="error" id="error" role="alert" hidden></p>
+  <noscript><p>Turn on JavaScript to set up Jade-Server.</p></noscript>
+</main>
+</body>
+</html>

@@ -84,6 +84,10 @@ class SlskdClient:
         """{"isConnected", "isLoggedIn", ...}: whether slskd is on the Soulseek network."""
         return (await self._request("GET", "/server", timeout=5)).json()
 
+    async def connect(self) -> None:
+        """Asks slskd to join the Soulseek network with the account in its configuration."""
+        await self._request("PUT", "/server", timeout=15)
+
     async def place_in_queue(self, username: str, transfer_id: str) -> int | None:
         """Asks the other user where this file is in their queue. None when they don't say."""
         try:

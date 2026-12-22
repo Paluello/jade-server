@@ -108,6 +108,6 @@ async def test_pair_page_shows_a_qr(tmp_path):
     assert page.status_code == 200
     assert "<svg" in page.text and "jade://pair?t=" in page.text
     assert "viewBox" in page.text  # without it the QR stays tiny in its corner
-    assert '<html lang="en">' in page.text and "Pair a phone" in page.text
-    assert '<html lang="it">' in italian.text and "Abbina un telefono" in italian.text
-    assert '<html lang="en">' in french.text
+    assert '<html lang="en"' in page.text and "Pair a phone" in page.text
+    assert '<html lang="it"' in italian.text and "Abbina un telefono" in italian.text
+    assert '<html lang="en"' in french.text
