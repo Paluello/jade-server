@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -295,7 +296,7 @@ class LibraryIndexer:
                 found += 1
             else:
                 search.append(row)
-        searched = 0
+        searched = failures = 0
         for row in search[: self.s.settings.recording_search_per_run]:
             artist = row.album_artist or next(iter(row.artists or []), "")
             if not row.name or not artist:
@@ -304,8 +305,14 @@ class LibraryIndexer:
             try:
                 candidates = await client.search_recordings(row.name, artist)
             except SimilarUnavailable as error:
-                log.warning("ListenBrainz search unavailable, recordings resume next time: %s", error)
-                break
+                # The song stays unchecked and is asked again at the next index; only a ListenBrainz that
+                # keeps failing ends the run.
+                failures += 1
+                if failures >= 3:
+                    log.warning("ListenBrainz search unavailable, recordings resume next time: %s", error)
+                    break
+                continue
+            failures = 0
             mbid = pick_recording(candidates, row.name, [row.album_artist, *(row.artists or [])], row.album)
             await keep(row.id, mbid, "search" if mbid else None)
             found += 1 if mbid else 0
@@ -410,17 +417,31 @@ class LibraryIndexer:
         return done
 
 
+EXTRAS = re.compile(
+    r"\s*(?:[(\[][^)\]]*\b(?:remaster(?:ed)?|feat|ft|featuring)\b[^)\]]*[)\]]"
+    r"|\s-\s[^-]*\bremaster(?:ed)?\b[^-]*$"
+    r"|\s(?:feat|ft|featuring)\.?\s.*$)",
+    re.IGNORECASE,
+)
+
+
+def plain_title(title: str) -> str:
+    """The title without notes that don't make it another recording to our ears: remasters and guests."""
+    return EXTRAS.sub("", title or "").strip() or (title or "")
+
+
 def pick_recording(
     candidates: list[dict[str, Any]], title: str, artists: list[str | None], album: str | None
 ) -> str | None:
     """The candidate with exactly this title by one of these artists; the one on the same album first."""
-    wanted = normal(title)
     keys = [artist_key(a) for a in artists if a]
-    good = [
-        c
-        for c in candidates
-        if wanted and normal(c["title"]) == wanted and any(same_artist(artist_key(c["artist"]), k) for k in keys)
-    ]
+    by_artist = [c for c in candidates if any(same_artist(artist_key(c["artist"]), k) for k in keys)]
+    wanted = normal(title)
+    good = [c for c in by_artist if wanted and normal(c["title"]) == wanted]
+    if not good:
+        # "Song (2011 Remaster)" and "Song (feat. Someone)" are the song; a live or a demo is not.
+        wanted = normal(plain_title(title))
+        good = [c for c in by_artist if wanted and normal(plain_title(c["title"])) == wanted]
     on_album = [c for c in good if album and normal(c["album"]) == normal(album)]
     best = on_album or good
     return best[0]["id"] if best else None

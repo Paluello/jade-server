@@ -14,7 +14,15 @@ from jade_server.clients.musicbrainz import USER_AGENT, RateLimiter
 
 
 class SimilarUnavailable(Exception):
-    pass
+    def __init__(self, message: str, passing: bool = False) -> None:
+        super().__init__(message)
+        # True for troubles that go away by themselves: a dropped connection, a busy server.
+        self.passing = passing
+
+
+# Seconds waited before the second and third try of a call.
+RETRY_PAUSES = (5.0, 30.0)
+PASSING = {429, 500, 502, 503, 504}
 
 
 def _walk(value: Any):
@@ -144,13 +152,25 @@ class ListenBrainzClient:
     # ----- recordings: popularity, tags, similar recordings -----
 
     async def _json(self, method: str, url: str, **kwargs: Any) -> Any:
+        """One call, tried again after a pause when the connection drops or the server is busy: over an
+        hour of calls, one hiccup must not end the whole run."""
+        for wait in (*RETRY_PAUSES, None):
+            try:
+                return await self._json_once(method, url, **kwargs)
+            except SimilarUnavailable as error:
+                if wait is None or not error.passing:
+                    raise
+                await self.limiter.sleep(wait)
+        raise AssertionError("unreachable")
+
+    async def _json_once(self, method: str, url: str, **kwargs: Any) -> Any:
         await self.limiter.wait()
         try:
             response = await self.http.request(method, url, headers={"User-Agent": USER_AGENT}, **kwargs)
         except httpx.TransportError as error:
-            raise SimilarUnavailable(str(error) or type(error).__name__) from error
+            raise SimilarUnavailable(str(error) or type(error).__name__, passing=True) from error
         if response.status_code >= 400:
-            raise SimilarUnavailable(f"HTTP {response.status_code}")
+            raise SimilarUnavailable(f"HTTP {response.status_code}", passing=response.status_code in PASSING)
         try:
             return response.json()
         except ValueError as error:

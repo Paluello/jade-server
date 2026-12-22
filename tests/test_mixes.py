@@ -346,7 +346,7 @@ async def test_analysis_goes_most_played_first_and_survives_bad_files(ctx, home,
 
     async def analyze(paths: list[str]):
         asked.append(paths)
-        return {p: (None if p.endswith("d19.flac") else sound(0.1)) for p in paths}
+        return {p: ("InvalidDataError: broken" if p.endswith("d19.flac") else sound(0.1)) for p in paths}
 
     keeper = SoundKeeper(ctx.app.state.services, analyze)
 
@@ -361,7 +361,9 @@ async def test_analysis_goes_most_played_first_and_survives_bad_files(ctx, home,
     assert result == {"analysed": 58, "failed": 2}
     assert await keeper.run_once() == {"analysed": 0, "failed": 0}, "nothing is analysed twice"
     async with ctx.app.state.services.sessions() as session:
-        assert await summary(session) == {"tracks": 80, "analysed": 78, "unreadable": 2}
+        told = await summary(session)
+        assert (told["tracks"], told["analysed"], told["unreadable"]) == (80, 78, 2)
+        assert sorted(r["reason"] for r in told["reasons"]) == ["InvalidDataError: broken", "file not found"]
     body = (await ctx.client.get("/api/v1/library/sound", headers=home)).json()
     assert body["analysed"] == 78 and body["running"] is False
 
@@ -374,6 +376,8 @@ async def test_analysis_goes_most_played_first_and_survives_bad_files(ctx, home,
     assert await keeper.run_once() == {"analysed": 0, "failed": 0}
     keeper.analyze = analyze
     assert (await keeper.run_once())["analysed"] == 1, "a moved file is analysed again, and a crash is retried"
+    ctx.clock.advance(days=8)
+    assert await keeper.run_once() == {"analysed": 0, "failed": 2}, "unread files get another try after a week"
 
 
 async def test_the_worker_reads_real_files_and_reports_broken_ones(tmp_path):
@@ -383,9 +387,16 @@ async def test_the_worker_reads_real_files_and_reports_broken_ones(tmp_path):
     broken = tmp_path / "broken.flac"
     broken.write_bytes(b"not audio")
     good = str(FIXTURES / "track.flac")
-    found = await analyze_in_process([good, str(broken), str(FIXTURES / "track.mp3")])
+    # A file with damaged stretches, as on a real disk: it plays, so it is analysed.
+    scratched = tmp_path / "scratched.mp3"
+    data = bytearray((FIXTURES / "track.mp3").read_bytes())
+    for start in (len(data) // 3, len(data) // 2):
+        data[start : start + 400] = bytes((i * 37) % 256 for i in range(400))
+    scratched.write_bytes(data)
+    found = await analyze_in_process([good, str(broken), str(FIXTURES / "track.mp3"), str(scratched)])
     assert len(found[good]) == FEATURES and found[good][8] < 0, "loudness is in decibels under full scale"
-    assert found[str(broken)] is None
+    assert isinstance(found[str(broken)], str) and found[str(broken)], "the reason is told"
+    assert len(found[str(scratched)]) == FEATURES
     assert len(found[str(FIXTURES / "track.mp3")]) == FEATURES
 
 
