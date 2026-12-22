@@ -38,7 +38,7 @@ services:
       SLSKD_SLSK_PASSWORD: ${SOULSEEK_PASSWORD}
       SLSKD_DOWNLOADS_DIR: /downloads
       # Shares SHARE_DIR, an empty folder by default: nothing is shared unless you choose.
-      # Share only files you have the right to share (see "Uso responsabile" in the README).
+      # Share only files you have the right to share (see "Responsible use" in the README).
       SLSKD_SHARED_DIR: /shared
       SLSKD_API_KEY: ${JADE_SLSKD_API_KEY}
       SLSKD_NO_AUTH: "false"
