@@ -12,6 +12,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import struct
 import tempfile
@@ -128,7 +129,11 @@ async def look_at(url: str, http: httpx.AsyncClient | None = None) -> dict | Non
     finally:
         if http is None:
             await client.http.aclose()
-    return {"url": url, "name": info.get("ServerName") or "Jellyfin", "version": info["Version"], "id": info["Id"]}
+    name = info.get("ServerName") or "Jellyfin"
+    # In Docker, a Jellyfin nobody named calls itself like its container: 257744e991ad.
+    if re.fullmatch(r"[0-9a-f]{12}", name):
+        name = "Jellyfin"
+    return {"url": url, "name": name, "version": info["Version"], "id": info["Id"]}
 
 
 async def find_jellyfin(browser_host: str | None) -> list[dict]:
