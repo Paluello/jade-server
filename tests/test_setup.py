@@ -312,6 +312,18 @@ def test_setup_command_opens_the_page_again(tmp_path, monkeypatch, capsys):
     assert "Restart" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("given", "shown"),
+    [("Casa", "Casa"), ("257744e991ad", "Jellyfin"), ("", "Jellyfin"), ("facade", "facade")],
+)
+async def test_a_container_id_is_not_a_name(given, shown):
+    def answer(request):
+        return httpx.Response(200, json={"ServerName": given, "Version": "10.10.7", "Id": "id-1"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        assert (await setup.look_at("http://jellyfin:8096", http))["name"] == shown
+
+
 def test_docker_gateway(tmp_path):
     table = tmp_path / "route"
     table.write_text("Iface Destination Gateway Flags\neth0 00000000 010011AC 0003\neth0 000011AC 00000000 0001\n")
