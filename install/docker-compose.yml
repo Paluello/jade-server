@@ -1,0 +1,48 @@
+# Jade-Server, ready to paste in your NAS (Container Manager, Portainer, Dockge...) or to use with
+# "docker compose up -d".
+#
+# 1. Change the line marked with <<<: the folder with your music, the same one Jellyfin reads.
+# 2. Start it.
+# 3. Open http://<address of this machine>:8484 in a browser. It asks for the rest.
+
+services:
+  jade-server:
+    image: ghcr.io/paluello/jade-server:latest
+    container_name: jade-server
+    restart: unless-stopped
+    ports:
+      - "8484:8484"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /path/to/your/music:/music   # <<< your folder goes before the colon
+      # Optional: a folder where you drop albums you already own. Jade-Server files them in your library.
+      # - /path/to/new/albums:/import
+      - jade-data:/data
+      - slskd-config:/slskd
+      - slskd-downloads:/downloads
+
+  # Optional: connects to Soulseek, only if you turn it on in the setup page. Until then it does nothing.
+  # Don't want it? Delete from here down to "volumes:", and the two slskd lines above and below.
+  slskd:
+    image: slskd/slskd:latest
+    container_name: jade-slskd
+    restart: unless-stopped
+    environment:
+      SLSKD_HTTP_IP_ADDRESS: 0.0.0.0
+      SLSKD_NO_HTTPS: "true"
+      # Jade-Server has to be able to move what slskd downloads.
+      SLSKD_UMASK: "0000"
+      # Sharing is off. To share a folder you have the right to share, uncomment this and the line below.
+      # SLSKD_SHARED_DIR: /shared
+    ports:
+      - "50300:50300"
+    volumes:
+      - slskd-config:/app
+      - slskd-downloads:/downloads
+      # - /path/to/share:/shared:ro
+
+volumes:
+  jade-data:
+  slskd-config:
+  slskd-downloads:

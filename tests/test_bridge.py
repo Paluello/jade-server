@@ -102,6 +102,12 @@ async def test_pair_page_shows_a_qr(tmp_path):
     app.state.bridge = bridge
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         page = await client.get("/pair")
+        italian = await client.get("/pair", headers={"Accept-Language": "it-IT,it;q=0.9,en;q=0.8"})
+        french = await client.get("/pair", headers={"Accept-Language": "fr-FR,it;q=0.5"})
     await bridge.stop()
     assert page.status_code == 200
     assert "<svg" in page.text and "jade://pair?t=" in page.text
+    assert "viewBox" in page.text  # without it the QR stays tiny in its corner
+    assert '<html lang="en"' in page.text and "Pair a phone" in page.text
+    assert '<html lang="it"' in italian.text and "Abbina un telefono" in italian.text
+    assert '<html lang="en"' in french.text

@@ -1,196 +1,230 @@
 # Jade-Server
 
-Il server facoltativo di [Jade](https://github.com/Paluello/jade-ios), l'app musicale per Jellyfin.
+**English** · [Italiano](README.it.md)
 
-Dall'app cerchi un album nel catalogo di [MusicBrainz](https://musicbrainz.org) e lo richiedi. Jade-Server cerca una copia nelle sorgenti che hai configurato, la controlla brano per brano, scrive tag e copertina e la mette nella cartella che Jellyfin legge. Quando arriva, l'album resta "da controllare" finché non dici che va bene: se è sbagliato lo scarti, finisce in un cestino e il server prova un'altra copia.
+The optional companion server for [Jade](https://github.com/Paluello/jade-ios), a native music app for [Jellyfin](https://jellyfin.org). It sits next to Jellyfin and adds what a player alone can't do: mixes made from your own library, lyrics that fix themselves, access from outside your home without opening ports, and album requests.
 
-Le sorgenti sono due, e decidi tu quali usare:
+Jade works fine without it.
 
-- **Cartella di importazione:** ci metti gli album che hai già (comprati in digitale, rippati dai tuoi CD) e Jade-Server li riconosce, li ordina e li tagga. Viene sempre guardata per prima.
-- **Soulseek**, tramite [slskd](https://github.com/slskd/slskd), facoltativa. Leggi prima [Uso responsabile](#uso-responsabile).
+> **How it's made.** The code is written by Claude (Anthropic), directed by Mattia Paluello, a designer, who decides what it should do, chooses between the options and tests it every day on a real home server. The project started in November 2026 and is maintained by one person.
 
-L'app funziona benissimo anche senza: Jade-Server aggiunge solo la ricerca online e le richieste.
+## What it does
 
-## Cosa fa
+- **Mixes for each person:** one for right now that changes with the time of day, one for each side of your taste, a weekly one, and mixes you create from a mood. All of it from music you already have (see [Mixes](#mixes)).
+- **Suggestions with a reason:** "For you", "Rediscover" and radio from a track, an album or an artist. Each one says why it is there (see [Suggestions](#suggestions)).
+- **Lyrics:** finds the missing ones on LRCLIB and notices the wrong ones by itself (see [Lyrics](#lyrics)).
+- **Away from home:** Jade reaches your server through [iroh](https://iroh.computer), with no open ports, VPN or domain (see [Away from home](#away-from-home)).
+- **Album requests:** look up an album on [MusicBrainz](https://musicbrainz.org) and request it from the app. Jade-Server looks in the sources you configured, checks the copy track by track, writes tags and cover art and files it as `Artist/Album (Year)/NN - Title.ext`. You have the last word: a wrong album goes to a trash folder.
+- **Library checkup:** duplicate albums, damaged albums and stuck requests.
+- **Your Jellyfin accounts:** family and friends sign in with theirs, and everyone has their own mixes and requests.
 
-- Accesso con il tuo account Jellyfin: famiglia e amici entrano con il loro, e ognuno vede le sue richieste.
-- Ricerca nel catalogo MusicBrainz (artisti, album, edizioni).
-- Ricerca nelle sorgenti con un punteggio per ogni copia trovata: numero di brani, durate, formato preferito, velocità. Se la copia migliore è chiaramente giusta parte da sola, altrimenti scegli tu dall'app.
-- Verifica dei file, tag MusicBrainz, copertina, nomi ordinati: `Artista/Album (Anno)/NN - Titolo.ext`.
-- Coda che sopravvive ai riavvii, aggiornamenti in tempo reale verso l'app.
-- Testi: trova quelli che mancano su LRCLIB e si accorge da solo di quelli sbagliati (vedi [Testi](#testi)).
-- Mix fatti per ognuno: quello di oggi che cambia con l'ora, uno per ogni lato dei tuoi gusti, il mix della settimana, "In ripetizione", i più ascoltati per genere e mix creati su richiesta da un umore (vedi [Mix](#mix)).
-- Suggerimenti dalla tua libreria, per ognuno: "Per te", "Riscopri" e radio da un brano, un album o un artista. Ogni suggerimento dice perché (vedi [Suggerimenti](#suggerimenti)).
+You choose which sources requests use:
 
-## Installazione
+- **Import folder:** drop in albums you already own (bought as downloads, ripped from your CDs). Jade-Server recognises, tags and files them. It always looks here first.
+- **Soulseek**, through [slskd](https://github.com/slskd/slskd), optional. Read [Responsible use](#responsible-use) first.
 
-Serve una macchina sempre accesa con Docker, la stessa dove gira Jellyfin, così Jade-Server scrive direttamente nella cartella della musica.
+<a id="installazione"></a>
+
+## Installation
+
+You need an always-on machine with Docker, the same one that runs Jellyfin, so that Jade-Server can write straight into your music folder. Jellyfin 10.10 or later.
+
+You change one line in a file. Everything else is asked in the browser.
+
+1. **Get the file.** Copy [install/docker-compose.yml](install/docker-compose.yml) and paste it as a new project in your NAS or Docker panel (Synology Container Manager, UGREEN Docker, Portainer, Dockge). In the line marked with `<<<`, put the folder with your music, the same one Jellyfin reads. Then start it.
+2. **Open `http://<server>:8484`** in a browser, from a computer or a phone. The page finds Jellyfin, makes its API key when you sign in, checks that the music folder is the right one, and asks where new albums can come from.
+3. **Pair your phone** with the QR code at the end.
+
+![The setup page: finding Jellyfin, a wrong music folder explained, sources for new albums, the QR code](docs/images/setup.webp)
+
+From a terminal, the first step is:
+
+```sh
+mkdir jade-server && cd jade-server
+curl -O https://raw.githubusercontent.com/Paluello/jade-server/main/install/docker-compose.yml
+nano docker-compose.yml        # the line marked with <<<
+docker compose up -d
+```
+
+- **Do it right after starting the server:** until it is set up, anyone on your network can open the page. Afterwards it asks for a Jellyfin administrator.
+- **Import folder (optional):** a folder where you drop albums you already own, one folder each. Remove the `#` from the `:/import` line and put your folder there. A matching album is moved into the library, so the folder empties itself.
+- **Soulseek (optional):** off until you turn it on in the page. Nothing of yours is shared unless you uncomment the two sharing lines in the file.
+- **Changing your mind:** open `http://<server>:8484/setup`. If Jellyfin has moved and you can't sign in any more: `docker exec jade-server jade-server setup`, then restart the container.
+- **Updating:** pull the new image from your panel, or `docker compose pull && docker compose up -d`.
+- **Backing up:** `docker cp jade-server:/data ./jade-backup`. It holds everything Jade-Server knows (settings, database, token key, bridge identity, trash).
+
+### With a .env file
+
+The other way, for who prefers to keep every setting in a file or to build the image from the source. Servers installed like this keep working as they are, and the setup page changes nothing on them.
 
 ```sh
 git clone https://github.com/Paluello/jade-server.git
 cd jade-server
 cp .env.example .env
-nano .env                      # cartella musica, Jellyfin, sorgenti
+nano .env                      # music folder, Jellyfin, sources
 mkdir -p data/jade data/slskd/downloads data/import data/shared
 docker compose up -d --build
 ```
 
-Poi:
+Then:
 
-1. **Chiave API di Jellyfin:** nel pannello di Jellyfin, *Dashboard › Chiavi API › +*, chiamala "Jade-Server" e incollala in `JADE_JELLYFIN_API_KEY`. Serve per aggiornare la libreria quando arriva un album.
-2. **Cartella di importazione:** di default è `data/import`; per usarne un'altra metti `IMPORT_DIR` nel `.env`. Un album per cartella. Quando un album combacia viene spostato in libreria, quindi la cartella si svuota da sola.
-3. **slskd (facoltativo):** il compose lo avvia già, con il tuo account Soulseek e la stessa chiave `JADE_SLSKD_API_KEY`. La sua pagina è su `http://<server>:5030`. Di default condivide una cartella vuota (`data/shared`), quindi niente; per condividere altro metti `SHARE_DIR` nel `.env`. Se non vuoi usarlo, metti `JADE_SLSKD_ENABLED=false`.
-4. **Nell'app Jade:** *Account › Jade-Server*, indirizzo `http://<server>:8484`, e accedi con il tuo utente Jellyfin.
+1. **Jellyfin API key:** in Jellyfin, *Dashboard › API Keys › +*, name it "Jade-Server" and paste it into `JADE_JELLYFIN_API_KEY`.
+2. **Import folder:** `data/import` by default; set `IMPORT_DIR` in `.env` to use another one. One album per folder. A matching album is moved into the library, so the folder empties itself.
+3. **slskd (optional):** the compose file starts it with your own Soulseek account and the same `JADE_SLSKD_API_KEY`. Its page is at `http://<server>:5030`. By default it shares an empty folder (`data/shared`), so nothing; set `SHARE_DIR` in `.env` to share something else. If you don't want slskd at all, set `JADE_SLSKD_ENABLED=false` and start only the server with `docker compose up -d --build --no-deps jade-server`.
+4. **In Jade:** at home the app finds Jade-Server by itself. Otherwise open `http://<server>:8484/pair` on a computer and scan the QR code.
 
-Controllo veloce: `curl http://<server>:8484/api/v1/health` deve rispondere con `"jellyfin": "ok"` e l'elenco delle sorgenti, ognuna con `"ok": true`.
+Quick check: `curl http://<server>:8484/api/v1/health` should answer with `"jellyfin": "ok"` and the list of sources, each with `"ok": true`.
 
-### Se slskd ce l'hai già
+### If you already run slskd
 
-Usa `docker-compose.existing-slskd.yml`, che avvia solo Jade-Server. Nel `.env` metti anche `SLSKD_DOWNLOADS_DIR` (la cartella dove il tuo slskd scarica, quella montata come `/downloads`), `JADE_SLSKD_URL` (l'indirizzo della sua pagina web) e in `JADE_SLSKD_API_KEY` una chiave API di slskd (nel suo `slskd.yml`, sotto `web.authentication.api_keys`).
+Use `docker-compose.existing-slskd.yml`, which starts only Jade-Server. In `.env` also set `SLSKD_DOWNLOADS_DIR` (the folder your slskd downloads to, the one mounted as `/downloads`), `JADE_SLSKD_URL` (the address of its web page) and, in `JADE_SLSKD_API_KEY`, one of its API keys (in its `slskd.yml`, under `web.authentication.api_keys`).
 
 ```sh
 docker compose -f docker-compose.existing-slskd.yml up -d --build
 ```
 
-### Variabili
-
-| Variabile | Cosa è |
-|---|---|
-| `MUSIC_DIR` | La cartella della musica sul server, la stessa di Jellyfin |
-| `PUID`, `PGID` | Utente e gruppo proprietari della cartella musica (`id` per vederli) |
-| `JADE_JELLYFIN_URL` | Indirizzo di Jellyfin visto dal container |
-| `JADE_JELLYFIN_API_KEY` | Chiave API di Jellyfin |
-| `IMPORT_DIR` | Cartella di importazione sul server (di default `./data/import`) |
-| `JADE_SLSKD_ENABLED` | `false` per non usare Soulseek (di default `true`) |
-| `SHARE_DIR` | Cartella che slskd condivide, in sola lettura (di default `./data/shared`, vuota) |
-| `SOULSEEK_USERNAME`, `SOULSEEK_PASSWORD` | Account Soulseek, se lo usi |
-| `JADE_SLSKD_API_KEY` | Una stringa casuale lunga, condivisa tra Jade-Server e slskd |
-| `JADE_PREFERRED_FORMATS` | Formati in ordine di preferenza (`flac,mp3-320`) |
-
-Altre, facoltative: `JADE_MAX_ACTIVE_REQUESTS` (richieste lavorate insieme, 2), `JADE_TRASH_DAYS` (giorni nel cestino, 30), `JADE_SEARCH_TIMEOUT_SECONDS` (90), `JADE_MAX_WAITING_REQUESTS` (album che aspettano insieme nella coda di altri utenti, 4), `JADE_REMOTE_QUEUE_MINUTES` (dopo quanti minuti di coda ferma si passa a un'altra copia, 30), `JADE_STALL_MINUTES` (dopo quanti minuti un download fermo viene richiesto, 10), `JADE_MAX_CANDIDATES_PER_REQUEST` (copie provate al massimo, 10), `JADE_PEER_MEMORY_DAYS` (giorni in cui chi rifiuta resta in fondo, 30), `JADE_LIBRARY_INTERVAL_HOURS` (ogni quante ore rilegge la libreria per i suggerimenti, 6), `JADE_LISTENBRAINZ_ENABLED` (`false` per non chiedere artisti simili a ListenBrainz), `JADE_LISTENBRAINZ_LABS_URL` (la classifica degli artisti simili; vuoto per usare solo la radio di ListenBrainz), `JADE_LYRICS_ENABLED` (`false` per non toccare i testi), `JADE_LYRICS_PAUSE_SECONDS` (pausa tra due brani chiesti a LRCLIB, 1), `JADE_LYRICS_INTERVAL_HOURS` (ogni quante ore cerca brani da controllare, 1).
-
-### Aggiornare e fare il backup
+### Updating and backing up a .env installation
 
 ```sh
 git pull && docker compose up -d --build
 ```
 
-Tutto lo stato di Jade-Server sta in `data/jade` (database, chiave dei token, cestino): è l'unica cartella da salvare.
+Everything Jade-Server knows is in `data/jade` (database, token key, bridge identity, trash). It is the only folder to back up.
 
-## Come lavora una richiesta
+### Settings
 
-`in coda → ricerca nelle sorgenti → (scegli tu | download) → verifica → tag e archiviazione → aggiornamento Jellyfin → da controllare → approvato | scartato`
+The names with `JADE_` also work under `environment:` in `install/docker-compose.yml`, and win over the setup page. The others are only for the `.env` file.
 
-### Quando un download non parte
-
-Su Soulseek chi condivide può metterti in coda, essere offline o rifiutare (spesso perché tu non condividi niente). Jade-Server se ne accorge e cambia copia da solo:
-
-| Cosa succede | Cosa fa Jade-Server |
+| Variable | What it is |
 |---|---|
-| L'utente è offline o non accetta la richiesta | Passa subito alla copia successiva |
-| L'utente rifiuta i file | Passa subito alla copia successiva e mette quell'utente in fondo per 30 giorni |
-| I file restano nella sua coda | Aspetta. Se dopo 30 minuti non sono partiti e la posizione non scende, passa alla copia successiva |
-| Un file dà errore | Lo chiede di nuovo una volta, poi cambia copia |
-| Il download si ferma a metà | Dopo 10 minuti fermo lo chiede di nuovo una volta, poi cambia copia |
-| slskd dimentica il download (riavvio) | Lo chiede di nuovo una volta, poi cambia copia |
-| slskd non risponde o non è collegato a Soulseek | Le richieste aspettano senza consumare tempo, e ripartono quando torna |
+| `MUSIC_DIR` | The music folder on the server, the same one Jellyfin reads |
+| `PUID`, `PGID` | User and group that own the music folder (run `id` to see them) |
+| `JADE_JELLYFIN_URL` | Jellyfin's address as seen from the container |
+| `JADE_JELLYFIN_API_KEY` | Jellyfin API key |
+| `IMPORT_DIR` | Import folder on the server (default `./data/import`) |
+| `JADE_SLSKD_ENABLED` | `false` to not use Soulseek (default `true`) |
+| `SHARE_DIR` | Folder slskd shares, read-only (default `./data/shared`, empty) |
+| `SOULSEEK_USERNAME`, `SOULSEEK_PASSWORD` | Soulseek account, if you use it |
+| `JADE_SLSKD_API_KEY` | A long random string shared by Jade-Server and slskd |
+| `JADE_PREFERRED_FORMATS` | Formats in order of preference (`flac,mp3-320`) |
+| `JADE_TIMEZONE` | Used when the app doesn't send its time zone (default `Europe/Rome`) |
 
-Prova fino a 10 copie, preferendo chi ha un posto libero e poca coda. Se una ricerca non trova niente ne fa una seconda con meno parole (senza "Deluxe Edition", "Remastered" e simili). Quando non ha più idee la richiesta passa a **Scegli tu**, con tutte le copie trovate e il motivo per cui ognuna è stata lasciata: puoi sceglierne una o cercare di nuovo. Una copia si può cambiare anche durante il download. Ogni richiesta ha la sua storia (`events`) e `GET /api/v1/status` dice se Soulseek, Jellyfin e il disco funzionano.
+<details>
+<summary>Less common settings</summary>
 
-Un album che aspetta nella coda di un altro utente non occupa uno dei posti attivi: ne lavorano 2 alla volta, più fino a 4 in attesa.
+| Variable | What it is | Default |
+|---|---|---|
+| `JADE_BRIDGE_ENABLED` | `false` turns off access from outside home | `true` |
+| `JADE_BRIDGE_RELAY` | Your own iroh relay instead of the public ones | |
+| `JADE_LYRICS_ENABLED` | `false` leaves lyrics alone | `true` |
+| `JADE_LYRICS_PAUSE_SECONDS` | Pause between two tracks asked to LRCLIB | 1 |
+| `JADE_LYRICS_INTERVAL_HOURS` | How often to look for tracks to check | 1 |
+| `JADE_LISTENBRAINZ_ENABLED` | `false` never contacts ListenBrainz | `true` |
+| `JADE_LISTENBRAINZ_LABS_URL` | Similar artists ranking; empty to use only ListenBrainz radio | |
+| `JADE_LISTENBRAINZ_RECORDINGS_ALGORITHM` | Name of the ListenBrainz similar tracks algorithm | |
+| `JADE_LIBRARY_INTERVAL_HOURS` | How often to read the library again | 6 |
+| `JADE_SOUND_ENABLED` | `false` turns off sound analysis | `true` |
+| `JADE_SOUND_BATCH` | Tracks analysed before a pause | 20 |
+| `JADE_SOUND_PAUSE_SECONDS` | Length of that pause | 5 |
+| `JADE_SOUND_INTERVAL_MINUTES` | How often to look for new tracks to analyse | 30 |
+| `JADE_MAX_ACTIVE_REQUESTS` | Requests worked on at once | 2 |
+| `JADE_MAX_WAITING_REQUESTS` | Albums that can wait in other users' queues | 4 |
+| `JADE_MAX_CANDIDATES_PER_REQUEST` | Copies tried for each request, at most | 10 |
+| `JADE_SEARCH_TIMEOUT_SECONDS` | Length of a search | 90 |
+| `JADE_REMOTE_QUEUE_MINUTES` | Minutes in a queue that doesn't move before trying another copy | 30 |
+| `JADE_STALL_MINUTES` | Minutes before a stopped download is asked for again | 10 |
+| `JADE_PEER_MEMORY_DAYS` | Days a user who refused stays at the bottom | 30 |
+| `JADE_TRASH_DAYS` | Days an album stays in the trash | 30 |
 
-- I file vengono preparati in `MUSIC_DIR/.jade-tmp` e spostati nella libreria con un'unica rinomina, quindi Jellyfin non vede mai un album a metà.
-- **Niente doppioni.** Prima di accettare una richiesta, e di nuovo prima di cercare, Jade-Server guarda se l'album c'è già: per ID MusicBrainz, poi per nome (senza badare ad accenti, maiuscole, "The", "Remastered 2011", "Deluxe Edition"), poi tra le cartelle della musica. Se c'è, non scarica niente. Dall'app puoi chiederlo comunque ("Richiedi comunque"), per esempio per un'altra edizione.
-- Una cartella già presente in libreria non viene mai sovrascritta.
-- Un album scartato va in `data/jade/trash` per 30 giorni, poi viene cancellato.
-- Jade-Server non cancella mai niente nella cartella della musica. Sposta nel cestino solo un album che lui stesso ha aggiunto e che tu hai scartato, o le copie doppie che scegli tu nel Controllo libreria.
+</details>
 
-## Controllo libreria
+## Mixes
 
-`GET /api/v1/library/checkup` (solo amministratori Jellyfin; in Jade: Account > Jade-Server > Controllo libreria) cerca:
+Mixes are playlists the server prepares for each person. A mix stays the same until it expires, so when you open it again you find the same tracks.
 
-- **album doppi**: lo stesso album in più cartelle, con brani, formato e dimensione di ogni copia e quella consigliata da tenere (più brani, poi senza perdita, poi più grande);
-- **album rovinati**: album arrivati da Jade-Server a cui mancano brani, o la cui cartella non c'è più;
-- **richieste ferme** da più di un giorno.
-
-Per i doppi scegli tu quali copie togliere. Vanno nel cestino di Jade-Server (`data/jade/trash`) per 30 giorni e si possono rimettere a posto dall'app; una copia di ogni album resta sempre. Il controllo usa l'indice della libreria: dopo l'aggiornamento serve un giro dell'indice (ogni 6 ore, o subito dall'app) perché conosca le cartelle.
-
-## Mix
-
-I mix sono playlist che il server prepara per ogni persona. Ognuno ha un nome, una riga che dice cosa contiene, un umore e resta uguale fino alla scadenza: riaprendolo trovi gli stessi brani.
-
-| Mix | Cosa contiene | Si rinnova |
+| Mix | What's in it | Renewed |
 | --- | --- | --- |
-| Mix di oggi | Quello che ascolti di solito a quest'ora, con un umore | Mattina, pomeriggio, sera, notte |
-| Mix dei tuoi gusti | Uno per ogni famiglia di generi che ascolti (da 2 a 6) | Ogni giorno |
-| Mix della settimana | Brani che hai e non hai quasi mai ascoltato, vicini ai tuoi gusti | Lunedì |
-| In ripetizione | I più ascoltati degli ultimi 30 giorni | Ogni giorno |
-| Riscopri | Amati e non sentiti da mesi | Ogni 5 giorni |
-| I tuoi più ascoltati | La tua classifica per genere | Lunedì |
-| Creati da te | Umore, punto di partenza (genere, artista, più ascoltati) e durata | Restano una settimana |
+| Today's mix | What you usually play at this hour, with a mood | Morning, afternoon, evening, night |
+| Taste mixes | One for each family of genres you play (2 to 6) | Every day |
+| Weekly mix | Tracks you own and have hardly ever played, close to your taste | Monday |
+| On repeat | Your most played of the last 30 days | Every day |
+| Rediscover | Loved, and not heard for months | Every 5 days |
+| Your top tracks | Your chart, by genre | Monday |
+| Made by you | Mood, starting point (genre, artist, most played) and length | Kept for a week |
 
-**Come sceglie.** Per i brani che conosci conta quanto li ascolti: un brano finito vale, uno saltato dopo pochi secondi vale mezzo salto, uno che sei andato a cercare vale più di uno capitato in un mix. Per quelli che non conosci cerca un motivo: viene ascoltato insieme a un brano che ami (ListenBrainz), è di un artista vicino ai tuoi, suona come un brano che ami, l'hai ascoltato più volte subito prima o dopo un brano che ami, è un brano mai sentito di un artista che ami; tra i brani di un artista preferisce i più noti. Poi equilibra (una quota di brani nuovi, pochi brani per artista, nessun genere che si prende tutto) e ricorda cosa ha già proposto: un brano proposto e mai ascoltato pesa meno. Ogni mix apre con un brano che ami e non mette mai due volte di fila lo stesso artista.
+**How it chooses.** For tracks you know, it counts how you listen: a finished track counts, one skipped after a few seconds counts as half a skip, one you went looking for counts more than one that came up in a mix. For tracks you don't know, it looks for a reason: other people play it alongside a track you love (ListenBrainz), it's by an artist close to yours, it sounds like a track you love, or it's an unheard track by an artist you love. Then it balances the result, and never plays the same artist twice in a row.
 
-**Umori.** Cinque: calmo, energia, concentrazione, malinconia, festa. Vengono dai generi e dai tag e, per i brani già analizzati, dal suono: orientano un mix, non sono un'etichetta sicura.
+**Moods.** Calm, energy, focus, melancholy, party. They come from genres, tags and sound: they steer a mix, they are not a precise label.
 
-**Il suono dei brani.** Jade-Server analizza i file audio sulla tua macchina: li legge con FFmpeg (tramite [PyAV](https://pyav.org)) e per ogni brano calcola 16 numeri (tempo, volume e dinamica, brillantezza, rumore, quali note suonano insieme). Da lì sa quanto un brano è intenso rispetto al resto della libreria, quali brani suonano simili (anche di generi diversi) e come ordinare un mix perché l'intensità salga e scenda senza salti. Il suono dice quanto un brano è intenso, non se è allegro o triste: la malinconia viene ancora dai tag. L'analisi parte dai brani più ascoltati, usa un solo processo a bassa priorità (circa 150 MB di memoria), fa una pausa ogni 20 brani e riprende da dove era rimasta; i mix funzionano da subito e migliorano man mano. `GET /api/v1/library/sound` dice a che punto è. Si spegne con `JADE_SOUND_ENABLED=false`; `JADE_SOUND_BATCH` (20), `JADE_SOUND_PAUSE_SECONDS` (5) e `JADE_SOUND_INTERVAL_MINUTES` (30) regolano il ritmo.
+**Sound.** Jade-Server analyses your audio files on your own machine with [PyAV](https://pyav.org) and numpy: 16 numbers per track, such as tempo, loudness and brightness. That tells it how intense a track is, which ones sound alike and how to order a mix. It runs as a single low-priority process (about 150 MB of memory) and pauses often. Mixes work right away and get better as it goes. Sound says how intense a track is, not whether it's happy or sad.
 
-**Indirizzi.** `GET /api/v1/mixes` (elenco nell'ordine della Home, il primo è quello di oggi; `lang=it|en`, `tzOffset` in minuti o `tz`), `GET /api/v1/mixes/{id}` (i brani, ognuno con il suo perché), `POST /api/v1/mixes/{id}/refresh` ("Altri brani"), `POST /api/v1/mixes` (`mood`, `seed`, `minutes`), `DELETE /api/v1/mixes/{id}`, `GET /api/v1/mixes/options`. `POST /api/v1/plays` accetta `context` (`mix:<id>`, `album:<id>`, `playlist:<id>`, `radio:<id>`, `shuffle`, `search`).
+## Suggestions
 
-**Cosa esce dal server.** Verso ListenBrainz vanno identificativi MusicBrainz di brani e artisti, per chiedere popolarità, tag e brani simili, e titolo e artista dei brani di cui non si conosce la registrazione, per trovarla. Mai chi ascolta cosa. L'identificativo scritto nei file spesso è quello della traccia su un disco e non della registrazione: Jade-Server lo usa solo se ListenBrainz lo conosce, altrimenti cerca il brano per titolo e artista e lo prende solo se coincidono tutti e due (un brano al secondo, una volta sola; `GET /api/v1/library/health` dice quanti ne ha riconosciuti). I brani simili vengono da un servizio sperimentale di ListenBrainz: se cambia, i mix continuano con gli artisti simili; il nome dell'algoritmo si imposta con `JADE_LISTENBRAINZ_RECORDINGS_ALGORITHM`. `JADE_TIMEZONE` (di base `Europe/Rome`) serve quando l'app non dice il suo fuso.
+- **For you:** a daily mix of tracks you love and haven't heard for a couple of weeks, and tracks by nearby artists you hardly know.
+- **Rediscover:** tracks you love and haven't heard for at least three months.
+- **Radio:** starts from a track, an album or an artist and moves to the closest artists.
 
-## Suggerimenti
+"Close" means played together by other people (ListenBrainz), linked on MusicBrainz (members, collaborations) or sharing tags and genres. Tracks skipped twice don't come back, and you can say "Not interested" to a track, an album or an artist.
 
-Jade-Server impara dai tuoi ascolti (quelli che l'app manda e i contatori di Jellyfin) e dai dati aperti di [MusicBrainz](https://musicbrainz.org) e [ListenBrainz](https://listenbrainz.org).
+This works best when your files have MusicBrainz IDs in their tags ([Picard](https://picard.musicbrainz.org) adds them). Without IDs, Jade-Server looks tracks up by title and artist, and falls back on Jellyfin genres.
 
-- **Per te**: un mix al giorno, con brani che ami e che non senti da un paio di settimane, e brani di artisti vicini che conosci poco.
-- **Riscopri**: brani amati (cuore o tanti ascolti) che non senti da almeno tre mesi.
-- **Radio**: parte da un brano, un album o un artista e passa agli artisti più vicini.
-- Artisti vicini vuol dire: ascoltati insieme da altre persone (ListenBrainz), collegati su MusicBrainz (membri, collaborazioni) o con tag e generi in comune.
-- I brani saltati due volte non tornano (un brano lasciato nei primi 10 secondi conta mezzo salto), e dall'app puoi dire "Non mi interessa" a un brano, un album o un artista.
+## Lyrics
 
-**Privacy.** La cronologia d'ascolto non lascia mai il server. Ogni 6 ore Jade-Server legge la libreria da Jellyfin e chiede a MusicBrainz e ListenBrainz informazioni sugli artisti, mandando l'identificativo MusicBrainz dell'artista e, per riconoscere i brani, titolo e artista. Con `JADE_LISTENBRAINZ_ENABLED=false` non contatta nemmeno ListenBrainz.
+Jade-Server keeps lyrics in order in the background, one track per second, starting from the most played. For each track it asks [LRCLIB](https://lrclib.net), an open lyrics archive, for that exact recording: same title, same artist, length within 2 seconds.
 
-I collegamenti funzionano con i brani che hanno gli ID MusicBrainz nei tag (gli album arrivati da Jade-Server li hanno; per gli altri c'è [Picard](https://picard.musicbrainz.org)). Senza ID restano i generi di Jellyfin. `GET /api/v1/library/health` dice quanta parte della libreria è collegata.
+- **Missing:** it gives them to Jellyfin, synced when available.
+- **Wrong:** lines after the end of the track, another title, artist or length in the file, or words that have nothing to do with the right version. They get replaced.
+- **Doubtful:** if there is nothing better they stay, and the app shows a note above them.
+- **Plain, when LRCLIB has the same words synced:** replaced with the synced ones.
 
-## Testi
+Nobody has to report anything: when the app sees lyrics opened and closed right away by two people, or on three different days, the server checks that track again. It also works alongside Jellyfin's LrcLib plugin.
 
-Jade-Server tiene in ordine i testi delle canzoni, in sottofondo, un brano al secondo, partendo dai più ascoltati. Per ogni brano chiede a [LRCLIB](https://lrclib.net), un archivio libero di testi, il testo di quel brano preciso: stesso titolo, stesso artista e durata uguale entro 2 secondi.
+## Away from home
 
-- **Testo mancante:** lo dà a Jellyfin (sincronizzato se c'è, altrimenti semplice). Jellyfin lo salva accanto al brano o nella sua cartella dei metadati, come è impostata la libreria.
-- **Testo sbagliato:** se ha righe dopo la fine del brano, se il file del testo dice un altro titolo, un altro artista o un'altra durata, o se le parole non c'entrano con la versione giusta, lo sostituisce con quello di LRCLIB.
-- **Testo dubbio:** se non c'è niente di meglio lo lascia, ma lo segna, e l'app mostra un avviso sopra il testo.
-- **Testo semplice** quando LRCLIB ha le stesse parole sincronizzate: lo sostituisce con quello sincronizzato.
-- **Senza segnalare niente a mano:** se l'app vede che un testo viene aperto e chiuso subito, lo dice al server. Quando succede con due persone, o in tre giorni diversi, il server riguarda il brano.
+Jade-Server is also a bridge: outside your home, the app reaches it and Jellyfin through [iroh](https://iroh.computer). There's nothing to configure on your router.
 
-Ci pensa anche il plugin LrcLib di Jellyfin, se l'hai: Jade-Server lavora sopra, controlla anche i testi che ha messo il plugin e non sovrascrive mai un testo giusto. Un testo scritto dentro i tag del file non si può togliere: se è sbagliato resta segnato come dubbio.
+- **Pairing:** at home Jade finds Jade-Server and offers to pair. Otherwise `http://<server>:8484/pair` shows a QR code and a code to copy, valid for 10 minutes and for one phone.
+- **Connection:** devices connect directly when the networks allow it. Otherwise they go through iroh's free public relays, which only see encrypted data. Jellyfin still asks for its own sign-in.
+- **Listen together:** someone hosting a room away from home can play the whole library, not only downloaded tracks.
+- The bridge identity is in `data/jade/bridge.json`. If you delete it, phones have to be paired again.
 
-A LRCLIB arrivano solo titolo, artista, album e durata del brano. `GET /api/v1/lyrics/summary` (solo amministratori) dice quanti testi ha aggiunto, sistemato o segnato come dubbi, con l'elenco dei dubbi.
+## How a request works
 
-## Fuori casa
+`queued → looking in your sources → (you choose | download) → check → tags and filing → Jellyfin refresh → to review → approved | discarded`
 
-Jade-Server fa anche da ponte: fuori casa l'app raggiunge lui e Jellyfin attraverso [iroh](https://iroh.computer), senza aprire porte sul router, senza VPN e senza un dominio. Non c'è niente da configurare.
+- **No duplicates.** Before accepting a request, and again before searching, Jade-Server checks whether you already have the album: by MusicBrainz ID, then by name, then in the music folders. You can still ask for it anyway, for example for another edition.
+- **It never overwrites** a folder in your library, and Jellyfin never sees half an album: files are prepared in `MUSIC_DIR/.jade-tmp` and moved in one step.
+- **It never deletes** anything from your music folder. It only moves to the trash (`data/jade/trash`, 30 days) an album it added and you discarded, or the duplicates you pick in the library checkup.
+- **It handles problems by itself.** If a copy is refused, stuck or damaged it tries the next one, up to 10. When it runs out of ideas it asks you to choose, and tells you why each copy was left out.
 
-- **Abbinare un telefono:** a casa Jade trova Jade-Server da sola e propone "Abbina" (usa l'accesso Jellyfin che hai già). Se non lo trova, apri dal computer `http://<server>:8484/pair`: c'è un QR da inquadrare e un codice da copiare, validi 10 minuti e per un solo telefono. Da lì in poi l'app parla con Jade-Server solo tramite iroh, a casa e fuori, anche se cambia l'indirizzo del NAS.
-- **Fuori casa:** se Jellyfin non risponde, l'app passa da sola dal ponte (oppure sempre, se lo scegli in Impostazioni › Connessione). I dispositivi si collegano direttamente quando le reti lo permettono, altrimenti passano dai relay gratuiti di iroh, che vedono solo dati cifrati. Jellyfin chiede comunque il suo accesso.
-- **Ascolta insieme:** chi ospita una stanza fuori casa può far sentire tutta la libreria, non solo i brani scaricati.
-- L'identità del ponte resta in `data/bridge.json`: cancellarlo cambia indirizzo e chiave, e l'app va ricollegata a casa. Si spegne con `JADE_BRIDGE_ENABLED=false`; `JADE_BRIDGE_RELAY` indica un relay tuo al posto di quelli di iroh. `GET /api/v1/health` dice se il ponte è `online`.
+## Privacy
 
-## Uso responsabile
+Your listening history never leaves your server. Jade-Server has no account, telemetry or tracking of its own. This is what it sends out, and you can turn off everything but MusicBrainz and Cover Art Archive:
 
-Jade-Server è uno strumento per ordinare la **tua** musica. Il progetto non ospita, non indicizza e non distribuisce musica, e non ha nessun accordo con Soulseek o con le case discografiche.
+| Service | What it receives |
+|---|---|
+| MusicBrainz | Album searches and artist IDs |
+| ListenBrainz | MusicBrainz IDs of tracks and artists; title and artist of tracks it has to recognise |
+| Cover Art Archive | IDs of the albums whose cover it needs |
+| LRCLIB | Title, artist, album and length of a track |
+| Soulseek, only if you use it | Artist and album you requested |
+| iroh | What devices need to find each other, and encrypted traffic when a direct connection isn't possible |
 
-- Richiedi, scarica e condividi solo musica che hai il diritto di avere: album che hai comprato, musica con licenza libera, registrazioni di artisti che la distribuiscono gratis.
-- Su Soulseek si trova anche materiale protetto da diritto d'autore. Scaricarlo senza permesso è illegale in molti paesi, Italia compresa, e **condividerlo è ancora più grave**. Per questo il compose non condivide niente: se vuoi condividere, scegli tu con `SHARE_DIR` una cartella con file che puoi condividere.
-- Chi installa e usa Jade-Server è responsabile di quello che ci passa.
+<a id="uso-responsabile"></a>
 
-Fino alla versione precedente il compose condivideva la cartella musica. Per tenere tutto com'era metti `SHARE_DIR` uguale a `MUSIC_DIR` nel `.env`, sapendo cosa condividi.
+## Responsible use
+
+Jade-Server is a tool to organise **your** music. The project doesn't host, index or distribute music, and has no agreement with Soulseek, Jellyfin or any record label.
+
+- Only request, download and share music you have the right to have: albums you bought, freely licensed music, recordings whose artists give them away.
+- Copyrighted material can also be found on Soulseek. Downloading it without permission is illegal in many countries, Italy included, and **sharing it is even more serious**. That's why the compose file shares nothing: if you want to share, you choose a folder of files you're allowed to share with `SHARE_DIR`.
+- Whoever installs and uses Jade-Server is responsible for what goes through it.
 
 ## API
 
-Tutto sotto `/api/v1`. La documentazione interattiva è su `http://<server>:8484/docs`. Il piano con il formato delle risposte è in [docs/plan-1.0.md](docs/plan-1.0.md).
+Everything is under `/api/v1`, with interactive documentation at `http://<server>:8484/docs`. The original design, in Italian, is in [docs/plan-1.0.md](docs/plan-1.0.md). The [Italian README](README.it.md) describes the mixes and lyrics endpoints in more detail.
 
-## Sviluppo
+## Development
 
 ```sh
 uv sync
@@ -199,6 +233,8 @@ uv run ruff check . && uv run ruff format --check .
 JADE_MUSIC_DIR=/tmp/music JADE_DATA_DIR=/tmp/jade uv run jade-server
 ```
 
-## Licenza e crediti
+Bug reports and ideas are welcome in the [issues](https://github.com/Paluello/jade-server/issues), in English or Italian.
 
-AGPL-3.0. Il codice è stato scritto da Claude (Anthropic) su indicazione di Mattia Paluello. Le idee su punteggio e verifica delle copie si ispirano a DroppedNeedle, ma nessuna riga di codice viene da lì.
+## License and credits
+
+AGPL-3.0. The ideas behind scoring and checking copies are inspired by DroppedNeedle, but no code comes from it.

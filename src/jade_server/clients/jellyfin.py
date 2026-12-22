@@ -24,6 +24,10 @@ class JellyfinUnreachable(JellyfinError):
     pass
 
 
+class NotAdministrator(JellyfinError):
+    pass
+
+
 @dataclass(frozen=True)
 class JellyfinUser:
     id: str
@@ -201,6 +205,77 @@ class JellyfinClient:
         return JellyfinUser(
             id=user["Id"], name=user["Name"], is_admin=bool(user.get("Policy", {}).get("IsAdministrator", False))
         )
+
+    async def public_info(self) -> dict:
+        """{"ServerName", "Version", "Id", ...}: raises JellyfinUnreachable when this is not a Jellyfin."""
+        response = await self._request("GET", "/System/Info/Public", timeout=3)
+        try:
+            data = response.json() if response.status_code == 200 else None
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or not data.get("Id") or not data.get("Version"):
+            raise JellyfinUnreachable("not a Jellyfin server")
+        return data
+
+    async def create_api_key(self, username: str, password: str, app: str = "Jade-Server") -> tuple[str, str]:
+        """Signs in as an administrator, makes an API key (or finds the one made before) and signs out.
+
+        Returns (the name of the account, the key). Raises InvalidCredentials, or NotAdministrator."""
+        response = await self._request("POST", "/Users/AuthenticateByName", json={"Username": username, "Pw": password})
+        if response.status_code in (400, 401, 403):
+            raise InvalidCredentials()
+        if response.status_code >= 400:
+            raise JellyfinUnreachable(f"HTTP {response.status_code}")
+        data = response.json()
+        token, user = data["AccessToken"], data["User"]
+        try:
+            if not user.get("Policy", {}).get("IsAdministrator", False):
+                raise NotAdministrator()
+            key = await self._find_api_key(token, app)
+            if key is None:
+                created = await self._request("POST", "/Auth/Keys", token=token, params={"app": app})
+                if created.status_code >= 400:
+                    raise JellyfinError(f"API key: HTTP {created.status_code}")
+                key = await self._find_api_key(token, app)
+            if key is None:
+                raise JellyfinError("Jellyfin made no API key")
+            return user["Name"], key
+        finally:
+            try:
+                await self._request("POST", "/Sessions/Logout", token=token)
+            except JellyfinUnreachable:
+                pass
+
+    async def _find_api_key(self, token: str, app: str) -> str | None:
+        response = await self._request("GET", "/Auth/Keys", token=token)
+        if response.status_code >= 400:
+            raise JellyfinError(f"API keys: HTTP {response.status_code}")
+        keys = [k["AccessToken"] for k in response.json().get("Items", []) if k.get("AppName") == app]
+        return keys[0] if keys else None
+
+    async def music_folders(self) -> list[str]:
+        """Where the music libraries are, as Jellyfin sees them. Needs an API key: raises InvalidCredentials."""
+        response = await self._request("GET", "/Library/VirtualFolders", token=self.api_key)
+        if response.status_code in (401, 403):
+            raise InvalidCredentials()
+        if response.status_code >= 400:
+            raise JellyfinError(f"Libraries: HTTP {response.status_code}")
+        return [p for f in response.json() if f.get("CollectionType") == "music" for p in f.get("Locations") or []]
+
+    async def sample_songs(self, limit: int = 40) -> tuple[int, list[str]]:
+        """How many songs there are, and the paths of a few taken at random."""
+        params = {
+            "IncludeItemTypes": "Audio",
+            "Recursive": "true",
+            "Fields": "Path",
+            "SortBy": "Random",
+            "Limit": str(limit),
+        }
+        response = await self._request("GET", "/Items", token=self.api_key, params=params)
+        if response.status_code >= 400:
+            raise JellyfinError(f"Songs: HTTP {response.status_code}")
+        data = response.json()
+        return data.get("TotalRecordCount", 0), [i["Path"] for i in data.get("Items", []) if i.get("Path")]
 
     async def user_from_token(self, token: str) -> JellyfinUser:
         """The user behind a Jellyfin access token (the app's own session), checked on Jellyfin itself."""
