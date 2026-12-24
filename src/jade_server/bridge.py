@@ -15,6 +15,8 @@ the server answers with the bridge token, once, and the code stops working.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import secrets
@@ -143,6 +145,11 @@ class Bridge:
             "alpn": ALPN.decode(),
             "endpointId": str(self.endpoint.id()) if self.endpoint is not None else None,
         }
+
+    def prove(self, nonce: str) -> str:
+        """Shows that this is the server a phone was paired with, without revealing the token they share.
+        The app asks before sending its access to an address on a local network."""
+        return hmac.new(self.token.encode(), f"jade-identity:{nonce}".encode(), hashlib.sha256).hexdigest()
 
     def new_pair_code(self) -> str:
         """A code for one phone, valid for ten minutes."""

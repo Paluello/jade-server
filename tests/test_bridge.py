@@ -111,3 +111,18 @@ async def test_pair_page_shows_a_qr(tmp_path):
     assert '<html lang="en"' in page.text and "Pair a phone" in page.text
     assert '<html lang="it"' in italian.text and "Abbina un telefono" in italian.text
     assert '<html lang="en"' in french.text
+
+
+async def test_proves_its_identity_without_revealing_the_token(ctx, bridge):
+    nonce = "ab" * 32
+    path = f"/api/v1/identity?nonce={nonce}"
+    assert (await ctx.client.get(path)).status_code == 404  # the bridge is off here
+    ctx.app.state.bridge = bridge
+    bridge.token = "t0k"
+    response = await ctx.client.get(path)
+    # The same value is checked in the app (JadeServerClientTests).
+    assert response.json() == {
+        "name": "Jade-Server",
+        "proof": "285b7385d072c258cacd0e416e7c49dc79e2e8afe7b37e6a23b44f13f3d941ff",
+    }
+    assert (await ctx.client.get("/api/v1/identity?nonce=short")).status_code == 422
