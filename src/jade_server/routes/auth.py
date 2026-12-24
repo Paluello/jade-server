@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import shutil
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
 from jade_server import __version__
@@ -49,6 +49,15 @@ async def health(request: Request, services: ServicesDep) -> dict:
         "sources": sources,
         "bridge": getattr(getattr(request.app.state, "bridge", None), "status", "off"),
     }
+
+
+@router.get("/identity")
+async def identity(request: Request, nonce: str = Query(pattern="^[0-9a-f]{32,128}$")) -> dict:
+    """Answers the app's challenge, so it knows this is its own server before sending any access here."""
+    bridge = getattr(request.app.state, "bridge", None)
+    if bridge is None:
+        raise api_error(404, "bridge_off", "The bridge is turned off on this server (JADE_BRIDGE_ENABLED)")
+    return {"name": "Jade-Server", "proof": bridge.prove(nonce)}
 
 
 @router.get("/bridge")
